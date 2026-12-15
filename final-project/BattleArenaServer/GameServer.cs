@@ -299,7 +299,7 @@ namespace BattleArenaServer
                         "core_hit"   => $"코어 피격 ({e.Enemy}) → 코어 HP {e.CoreHp}",
                         "down"       => $"✖ {e.Who} 쓰러짐 ({e.X},{e.Y})",
                         "revive"     => $"♥ {e.Who} → {e.Target} 부활",
-                        "join"       => $"{e.Who} 중간 참가",
+                        "join"       => e.Wave is null or 0 ? $"{e.Who} 참가 (웨이브 1 시작 전)" : $"{e.Who} 중간 참가 (웨이브 {e.Wave})",
                         "leave"      => $"{e.Who} 나감 ({e.X},{e.Y}) — 기록은 남김",
                         "rejoin"     => $"{e.Who} 다시 들어옴 — 나가기 전 상태로 ({e.X},{e.Y})",
                         "win"        => "★ 승리",

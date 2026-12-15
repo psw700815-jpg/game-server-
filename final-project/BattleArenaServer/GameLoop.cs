@@ -752,7 +752,7 @@ namespace BattleArenaServer
             else if (Active)
             {
                 PlaceForGame(s, slot);
-                AddEvent("join", s.Nickname);
+                AddEvent("join", s.Nickname, wave: _wave);
                 Console.WriteLine(_wave == 0 ? $"[게임] {s.Nickname} 참가 (웨이브 1 시작 전)" : $"[게임] {s.Nickname} 중간 참가 (웨이브 {_wave})");
                 _scoreDirty = true;
             }
