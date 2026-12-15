@@ -252,6 +252,9 @@ namespace BattleArena
             HandleMove();
             HandleFire();
             HandleItemUse();
+
+            // 이번 프레임에 내 캐릭터가 한 칸 움직였으면(예측) 이름 · HP 점 · 보호막 고리 · 조준점도 바로 따라가게
+            PlaceMe();
         }
 
         // ═══════════════════════════════════════
@@ -668,13 +671,7 @@ namespace BattleArena
                 a.Body.transform.position = Vector3.Lerp(a.Body.transform.position, a.Target, Time.deltaTime * 12f);
                 PlaceAvatarParts(a);
             }
-            if (_me != null && _me.Body != null)
-            {
-                PlaceAvatarParts(_me);
-                _aimDot.transform.position = _me.Body.transform.position
-                    + new Vector3(_localPlayer.FacingDx, _localPlayer.FacingDy, 0f).normalized * 0.5f;
-                _aimDot.SetActive(_meVisible && !_localPlayer.Downed);
-            }
+            PlaceMe();
 
             foreach (var a in _enemies.Values)
             {
@@ -1051,6 +1048,16 @@ namespace BattleArena
                 sr.color = i < hp ? new Color(0.98f, 0.35f, 0.35f) : new Color(0.25f, 0.25f, 0.32f);
                 a.Pips[i].SetActive(!downed && a.Body.activeSelf);
             }
+        }
+
+        /// <summary>내 캐릭터의 이름 · HP 점 · 보호막 고리 · 조준점을 몸 위치에 맞춤</summary>
+        private void PlaceMe()
+        {
+            if (_me == null || _me.Body == null) return;
+            PlaceAvatarParts(_me);
+            _aimDot.transform.position = _me.Body.transform.position
+                + new Vector3(_localPlayer.FacingDx, _localPlayer.FacingDy, 0f).normalized * 0.5f;
+            _aimDot.SetActive(_meVisible && !_localPlayer.Downed);
         }
 
         private static void PlaceAvatarParts(Avatar a)
