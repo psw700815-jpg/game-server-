@@ -24,7 +24,7 @@ namespace BattleArena
             GameObject go = new GameObject("GameManager");
             go.AddComponent<GameManager>();
 
-            Debug.Log("[BattleArena] 게임을 시작합니다. (서버 미연결 · 2주차 데모)");
+            Debug.Log("[BattleArena] 코어 디펜스 (협동) — 서버에 접속합니다.");
         }
     }
 }

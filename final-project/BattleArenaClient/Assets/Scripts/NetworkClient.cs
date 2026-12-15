@@ -23,8 +23,9 @@ namespace BattleArena
     public class NetworkClient
     {
         // ── 연결 정보 ──
-        private const string SERVER_IP   = "127.0.0.1";
-        private const int    SERVER_PORT = 7777;
+        //   주소는 GameConfig.ServerIp (기본 127.0.0.1 · 실행 인자 -ip 로 바꿀 수 있음)
+        private static string SERVER_IP   => GameConfig.ServerIp;
+        private const  int    SERVER_PORT = GameConfig.TCP_PORT;
 
         private TcpClient _client;
         private NetworkStream _stream;

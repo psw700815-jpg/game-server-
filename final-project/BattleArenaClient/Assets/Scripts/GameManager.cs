@@ -5,93 +5,114 @@ using UnityEngine.UI;
 namespace BattleArena
 {
     /// <summary>
-    /// 배틀아레나 게임 매니저
+    /// ═══════════════════════════════════════════════
+    ///  배틀아레나 — 코어 디펜스 (협동)  ·  기말 프로젝트 클라이언트
     ///
-    /// ═══════════════════════════════════════════════════
-    /// [2주차 — 현재 상태]
+    ///  2~4명이 맵 가운데 코어를 웨이브 5개 동안 지킵니다.
     ///
-    /// 지금 이 코드는 "서버 없이" 혼자 돌아갑니다.
-    ///   - 캐릭터를 움직여도 나만 보입니다
-    ///   - 아이템도 내 화면에만 있습니다
-    ///   - 다른 사람과 같이 놀 수 없습니다
+    ///    WASD          이동 (방향만 보냄 · 예측 + 보정)
+    ///    방향키        그 방향으로 사격 (누르고 있으면 연사)
+    ///    스페이스      바라보는 방향으로 사격
+    ///    마우스 왼쪽   커서 쪽으로 사격 (8방향)
+    ///    1 · 2 · 3     빠른 채팅 (도와줘 · 코어 지켜 · 고마워)
+    ///    쓰러진 동료 옆에 3초 서 있으면 부활
     ///
-    /// 앞으로 이렇게 바뀝니다:
-    ///   3주차  서버에 접속 (TCP)
-    ///   4주차  내 위치를 서버에 보내고, 남의 위치를 받기 (UDP)
-    ///   6주차  서버 권위 · 아이템 판정 · 예측 보정
-    ///   8주차  판(60초)을 서버가 진행 · 결과는 서버가 DB 에 저장 (지금 이 버전 v5)
-    ///   이후   랭킹 (Redis) · 인증
-    /// ═══════════════════════════════════════════════════
+    ///  ★ 클라이언트는 "보여 주기" 만 합니다
+    ///     적 위치 · 총알 · 맞았는지 · HP · 부활 · 점수 · 승패 — 전부 서버가 정합니다.
+    ///     클라가 보내는 것은 MOVE(방향) · FIRE(방향) · CHAT 뿐입니다.
+    /// ═══════════════════════════════════════════════
     /// </summary>
     public class GameManager : MonoBehaviour
     {
-        // ── 게임 상태 ──
+        // ─────────────────────────────────────────
+        // 캐릭터 하나의 화면 표시 (몸 · 이름 · HP 점 3개)
+        // ─────────────────────────────────────────
+        private class Avatar
+        {
+            public GameObject   Body;
+            public SpriteRenderer Sprite;
+            public TextMesh     Label;
+            public GameObject[] Pips;
+            public Color        Color;
+            public Vector3      Target;
+            public string       Nickname;
+        }
+
+        /// <summary>적 · 총알의 화면 표시</summary>
+        private class Actor
+        {
+            public GameObject Body;
+            public TextMesh   HpLabel;     // 브루트만 (HP 가 많아서)
+            public Vector3    Target;
+            public int        Kind;
+        }
+
+        // ── 내 캐릭터 ──
         private PlayerState _localPlayer;
-        // 6주차 : 아이템 목록도 점수도 서버가 갖습니다.
-        //         클라이언트는 받아서 보여주기만 합니다.
-        private string _scoreBoard = "";
+        private Avatar      _me;
+        private GameObject  _aimDot;
+        private bool        _meVisible;
 
-        private float _remainTime;
-        private bool  _isPlaying;
+        // ── 게임 진행 (서버가 매 틱 GAME 으로 알려줌) ──
+        private GameInfo _game = new GameInfo { CoreHp = 30, CoreMaxHp = 30, WaveCount = 5 };
+        private int      _lastPhase = -1;
+        private int      _lastCoreHp = -1;
+        private int      _roundNo;
+        private float    _nextRoundIn;
 
-        // ── 이동 쿨다운 ──
         private float _moveTimer;
+        private float _fireTimer;
 
-        // ── 아이템 생성 타이머 ──
+        // ── 맵 ──
+        private Transform      _boardRoot;
+        private GameObject     _coreObject;
+        private SpriteRenderer _coreRenderer;
+        private TextMesh       _coreLabel;
+        private float          _coreFlash;
 
-        // ── 렌더링 오브젝트 ──
-        private GameObject _playerObject;
-        private Dictionary<int, GameObject> _itemObjects = new Dictionary<int, GameObject>();
-        private Transform _boardRoot;
+        // ── 남들 · 적 · 총알 ──
+        private readonly Dictionary<int, Avatar> _remotes = new Dictionary<int, Avatar>();
+        private readonly Dictionary<int, Actor>  _enemies = new Dictionary<int, Actor>();
+        private readonly Dictionary<int, Actor>  _bullets = new Dictionary<int, Actor>();
+        private List<RemotePlayer> _team = new List<RemotePlayer>();
 
         // ── UI ──
-        private Text _scoreText;
-        private Text _timeText;
-        private Text _statusText;
-        private Text _predictText;      // 예측 상태 표시
-        private Text _resultText;
-        private Text _resultHint;
+        private Text  _scoreText;
+        private Text  _hpText;
+        private Text  _waveText;
+        private Text  _statusText;
+        private Text  _predictText;
+        private Text  _teamText;
+        private Text  _bannerText;
+        private float _bannerTimer;
+        private Text  _coreBarText;
+        private RectTransform _coreBarFill;
+        private Image _coreBarFillImage;
+        private Text  _chatLogText;
+        private readonly List<string> _chatLines = new List<string>();
         private GameObject _resultPanel;
+        private Text  _resultText;
+        private Text  _resultHint;
 
-        // ── 8주차 : 판은 서버가 진행합니다 ──
-        private int   _roundNo;
-        private float _nextRoundIn;      // 결과 화면에서 "다음 판까지" 표시용
+        private const float CORE_BAR_WIDTH = 420f;
 
-        // ── 네트워크 (3주차 추가) ──
-        private NetworkClient _network;
-        private string _nickname = "Player";
-        private Text _chatLogText;
-        private System.Collections.Generic.List<string> _chatLines
-            = new System.Collections.Generic.List<string>();
-
-        // ── UDP 위치 동기화 (5주차 추가) ──
+        // ── 네트워크 ──
+        private NetworkClient    _network;
         private UdpNetworkClient _udp;
-        private int _myPlayerId = 0;
+        private string _nickname   = "Player";
+        private int    _myPlayerId = 0;
+        private bool   _wasConnected;
 
-        // ═══════════════════════════════════════════════
-        // 오늘 후반부 : 클라이언트 예측
+        // ═══════════════════════════════════════
+        // 클라이언트 예측 (6주차 그대로)
         //
-        //  판정을 서버로 옮기면 이렇게 됩니다.
+        //   키를 누름 → 화면을 먼저 움직임 (예측) → 서버로 보냄
+        //            → STATE 가 오면 맞춰봄 (보정)
         //
-        //      키를 누름 → 서버로 보냄 → 서버가 계산 → STATE 로 받음 → 화면
-        //                  └────────── 왕복 시간 ──────────┘
-        //
-        //  로컬에서는 거의 안 느껴지지만 실제 서비스에서는
-        //  50~150ms 입니다. 키를 누르고 0.1초 뒤에 캐릭터가 움직이면
-        //  "조작이 무겁다" 는 말을 듣습니다.
-        //
-        //  그래서 이렇게 바꿉니다.
-        //
-        //      키를 누름 → 화면을 먼저 움직임 (예측)
-        //               → 서버로 보냄
-        //               → STATE 가 오면 맞춰봄 (보정)
-        //
-        //  예측은 "서버도 같은 결과를 낼 것이다" 라는 가정입니다.
-        //  그래서 서버와 같은 규칙으로 계산해야 합니다.
-        //  규칙이 다르면 예측이 아니라 추측이고, 화면이 자꾸 튑니다.
-        // ═══════════════════════════════════════════════
-
-        /// <summary>아직 서버 확인을 못 받은 내 입력 하나</summary>
+        //   예측은 "서버도 같은 결과를 낼 것이다" 라는 가정입니다.
+        //   그래서 StepGrid 는 서버 GameLoop.StepGrid 와 같은 규칙이어야 합니다.
+        //   (맵 밖 X · 코어 칸 X)
+        // ═══════════════════════════════════════
         private struct PendingInput
         {
             public int Seq;
@@ -99,33 +120,10 @@ namespace BattleArena
             public int Dy;
         }
 
-        /// <summary>
-        /// 보냈지만 아직 서버가 처리했다는 답이 안 온 입력들
-        ///
-        /// STATE 의 AckSeq 보다 번호가 큰 것들만 남습니다.
-        /// 보정할 때 이 목록을 서버 좌표에 다시 적용합니다.
-        /// </summary>
         private readonly List<PendingInput> _pendingInputs = new List<PendingInput>();
-
-        /// <summary>예측 켜기/끄기 (P 키) — 끄면 서버 답을 기다리는 동작이 됩니다</summary>
         private bool _predictOn = true;
-
-        /// <summary>예측이 틀려서 위치를 고친 횟수 (화면 표시용)</summary>
-        private int _corrections;
-
-        /// <summary>서버가 마지막으로 반영했다고 알려준 내 입력 번호</summary>
-        private int _lastAck;
-
-        /// <summary>다른 플레이어의 캐릭터 오브젝트</summary>
-        private Dictionary<int, GameObject> _remoteObjects = new Dictionary<int, GameObject>();
-
-        /// <summary>다른 플레이어가 가야 할 목표 위치 (보간용)</summary>
-        private Dictionary<int, Vector3> _remoteTargets = new Dictionary<int, Vector3>();
-
-        /// <summary>다른 플레이어 닉네임 라벨</summary>
-        private Dictionary<int, GameObject> _remoteLabels = new Dictionary<int, GameObject>();
-
-        /// <summary>위치 전송 타이머 (30fps)</summary>
+        private int  _corrections;
+        private int  _lastAck;
 
         // ═══════════════════════════════════════
         // 시작
@@ -135,49 +133,44 @@ namespace BattleArena
             SetupCamera();
             BuildBoard();
             BuildUI();
-            StartGame();
-
-            // ── 3주차 추가 : 서버 접속 ──
+            CreateLocalPlayer();
+            ShowPanel("서버에 접속하는 중...", "");
             ConnectToServer();
         }
 
-        /// <summary>서버에 접속</summary>
         private async void ConnectToServer()
         {
             // ★ 재접속이면 이전 연결을 먼저 정리합니다
-            //   안 하면 서버에 옛 TCP 세션이 유령으로 남아서
-            //   가만히 서 있는 내 캐릭터가 하나 더 보입니다.
+            //   안 하면 서버에 옛 TCP 세션이 유령으로 남습니다.
             _network?.Disconnect();
             _udp?.Stop();
             _udp        = null;
             _myPlayerId = 0;
+            _wasConnected = false;
+            ClearWorld();
 
             _nickname = ChooseNickname();
+            SetStatus("● 서버 접속 중...", new Color(0.98f, 0.80f, 0.40f));
 
             _network = new NetworkClient();
             bool ok = await _network.ConnectAsync(_nickname);
 
             if (ok)
             {
+                _wasConnected = true;
                 SetStatus("● 서버 연결됨 · " + _nickname, new Color(0.18f, 0.75f, 0.44f));
             }
             else
             {
                 SetStatus("● 서버 미연결 (서버를 켜주세요)", new Color(0.98f, 0.45f, 0.45f));
+                ShowPanel("서버에 접속하지 못했습니다", "BattleArenaServer 를 실행한 뒤 R 키를 눌러주세요");
                 AddChat("서버에 접속하지 못했습니다.");
-                AddChat("BattleArenaServer 를 실행한 뒤 R 키를 눌러주세요.");
             }
         }
 
         /// <summary>
-        /// 닉네임 정하기 (8주차)
-        ///
-        ///   이제 닉네임이 DB 의 플레이어 하나입니다.
-        ///   매번 새 이름이면 실행할 때마다 새 플레이어가 생깁니다.
-        ///
-        ///   1. 실행 인자 -nick 홍길동 이 있으면 그것
-        ///   2. 에디터에서는 한 번 정한 이름을 계속 씀 (PlayerPrefs)
-        ///   3. 빌드한 exe 는 실행할 때마다 새 이름 (같은 PC 에서 여러 개 띄울 수 있게)
+        /// 닉네임 — 실행 인자 -nick 이름 이 있으면 그것, 없으면 Player123
+        ///   빌드한 exe 두 개를 띄울 때 : BattleArena.exe -nick 철수
         /// </summary>
         private static string ChooseNickname()
         {
@@ -200,243 +193,19 @@ namespace BattleArena
 #endif
         }
 
-        /// <summary>
-        /// 예측 상태를 왼쪽 아래에 보여줍니다
-        ///
-        ///   확인 안 됨   서버 답을 기다리는 내 입력 수.
-        ///                왕복 시간이 길수록 늘어납니다.
-        ///   보정         예측이 틀려서 좌표를 고친 횟수.
-        ///                정상이면 0 근처에 머물러야 합니다.
-        /// </summary>
-        private void UpdatePredictText()
-        {
-            if (_predictText == null) return;
-
-            if (_predictOn)
-            {
-                _predictText.text =
-                    $"예측 ON    확인 안 됨 {_pendingInputs.Count}    " +
-                    $"보정 {_corrections}회    서버 확인 번호 {_lastAck}";
-                _predictText.color = new Color(0.55f, 0.85f, 0.98f);
-            }
-            else
-            {
-                _predictText.text = "예측 OFF   (서버 답을 기다립니다 — 조작이 무거워집니다)";
-                _predictText.color = new Color(0.98f, 0.62f, 0.14f);
-            }
-        }
-
-        /// <summary>상단 상태 표시 변경</summary>
-        private void SetStatus(string text, Color color)
-        {
-            if (_statusText == null) return;
-            _statusText.text  = text;
-            _statusText.color = color;
-        }
-
-        /// <summary>하단 로그에 한 줄 추가</summary>
-        private void AddChat(string line)
-        {
-            _chatLines.Add(line);
-            if (_chatLines.Count > 5) _chatLines.RemoveAt(0);
-
-            if (_chatLogText != null)
-                _chatLogText.text = string.Join("\n", _chatLines);
-        }
-
-        // ─────────────────────────────────────────
-        // 카메라 설정
-        // ─────────────────────────────────────────
-        private void SetupCamera()
-        {
-            Camera cam = Camera.main;
-
-            if (cam == null)
-            {
-                GameObject camObj = new GameObject("Main Camera");
-                camObj.tag = "MainCamera";
-                cam = camObj.AddComponent<Camera>();
-            }
-
-            cam.orthographic     = true;
-            cam.orthographicSize = GameConfig.MAP_HEIGHT * 0.5f + 1.5f;
-            cam.transform.position = new Vector3(0, 0, -10);
-            cam.backgroundColor  = GameConfig.ColorBackground;
-            cam.clearFlags       = CameraClearFlags.SolidColor;
-        }
-
-        // ─────────────────────────────────────────
-        // 맵(격자) 생성
-        // ─────────────────────────────────────────
-        private void BuildBoard()
-        {
-            GameObject root = new GameObject("Board");
-            _boardRoot = root.transform;
-
-            // 배경 판
-            GameObject bg = SpriteFactory.CreateSpriteObject(
-                "Background", SpriteFactory.Square,
-                new Color(0.07f, 0.09f, 0.18f),
-                Vector3.zero,
-                1f, -10, _boardRoot);
-
-            bg.transform.localScale = new Vector3(
-                GameConfig.MAP_WIDTH + 0.6f,
-                GameConfig.MAP_HEIGHT + 0.6f, 1f);
-
-            // 격자 점
-            for (int y = 0; y < GameConfig.MAP_HEIGHT; y++)
-            {
-                for (int x = 0; x < GameConfig.MAP_WIDTH; x++)
-                {
-                    SpriteFactory.CreateSpriteObject(
-                        $"Grid_{x}_{y}", SpriteFactory.Circle,
-                        GameConfig.ColorGrid,
-                        PlayerState.GridToWorld(x, y),
-                        0.12f, -5, _boardRoot);
-                }
-            }
-        }
-
-        // ─────────────────────────────────────────
-        // UI 생성
-        // ─────────────────────────────────────────
-        private void BuildUI()
-        {
-            Canvas canvas = UIBuilder.CreateCanvas("GameCanvas");
-            Transform root = canvas.transform;
-
-            // 상단 바
-            UIBuilder.CreatePanel(root, "TopBar",
-                new Color(0.11f, 0.14f, 0.28f, 0.95f),
-                new Vector2(0, 1), new Vector2(1, 1), new Vector2(0.5f, 1),
-                Vector2.zero, new Vector2(0, 70));
-
-            // 점수
-            _scoreText = UIBuilder.CreateText(root, "ScoreText", "점수  0",
-                30, new Color(0.98f, 0.91f, 0.58f),
-                new Vector2(0, 1), new Vector2(0, 1), new Vector2(0, 1),
-                new Vector2(30, -20), new Vector2(300, 40),
-                TextAnchor.MiddleLeft, FontStyle.Bold);
-
-            // 남은 시간
-            _timeText = UIBuilder.CreateText(root, "TimeText", "60",
-                34, Color.white,
-                new Vector2(0.5f, 1), new Vector2(0.5f, 1), new Vector2(0.5f, 1),
-                new Vector2(0, -20), new Vector2(200, 40),
-                TextAnchor.MiddleCenter, FontStyle.Bold);
-
-            // 서버 연결 상태
-            _statusText = UIBuilder.CreateText(root, "StatusText",
-                "● 서버 접속 중...",
-                20, new Color(0.98f, 0.45f, 0.45f),
-                new Vector2(1, 1), new Vector2(1, 1), new Vector2(1, 1),
-                new Vector2(-30, -22), new Vector2(400, 36),
-                TextAnchor.MiddleRight);
-
-            // 예측 상태 (왼쪽 아래)
-            _predictText = UIBuilder.CreateText(root, "PredictText",
-                "예측 ON",
-                20, new Color(0.55f, 0.85f, 0.98f),
-                new Vector2(0, 0), new Vector2(0, 0), new Vector2(0, 0),
-                new Vector2(30, 60), new Vector2(520, 32),
-                TextAnchor.MiddleLeft);
-
-            // 하단 조작 안내
-            UIBuilder.CreateText(root, "HelpText",
-                "방향키 / WASD 이동   ·   P 예측 끄기/켜기   ·   R 재접속   ·   ESC 종료",
-                20, new Color(0.55f, 0.60f, 0.75f),
-                new Vector2(0.5f, 0), new Vector2(0.5f, 0), new Vector2(0.5f, 0),
-                new Vector2(0, 24), new Vector2(800, 34),
-                TextAnchor.MiddleCenter);
-
-            // ── 3주차 추가 : 서버 메시지 로그 (좌측 하단) ──
-            _chatLogText = UIBuilder.CreateText(root, "ChatLog",
-                "",
-                18, new Color(0.75f, 0.80f, 0.92f),
-                new Vector2(0, 0), new Vector2(0, 0), new Vector2(0, 0),
-                new Vector2(30, 70), new Vector2(600, 130),
-                TextAnchor.LowerLeft);
-
-            // 결과 패널 (처음엔 숨김)
-            // 8주차 : 순위표를 보여 줘야 해서 패널을 키웠습니다
-            Image panel = UIBuilder.CreatePanel(root, "ResultPanel",
-                new Color(0.05f, 0.06f, 0.14f, 0.92f),
-                new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
-                Vector2.zero, new Vector2(600, 420));
-            _resultPanel = panel.gameObject;
-
-            _resultText = UIBuilder.CreateText(_resultPanel.transform, "ResultText",
-                "", 28, Color.white,
-                new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
-                new Vector2(0, 30), new Vector2(560, 320),
-                TextAnchor.MiddleCenter, FontStyle.Bold);
-
-            _resultHint = UIBuilder.CreateText(_resultPanel.transform, "ResultHint",
-                "",
-                22, new Color(0.60f, 0.65f, 0.80f),
-                new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
-                new Vector2(0, -170), new Vector2(560, 40),
-                TextAnchor.MiddleCenter);
-
-            _resultPanel.SetActive(false);
-        }
-
-        // ═══════════════════════════════════════
-        // 게임 시작
-        // ═══════════════════════════════════════
-        private void StartGame()
-        {
-            // 기존 오브젝트 정리
-            ClearItems();
-            if (_playerObject != null) Destroy(_playerObject);
-
-            // 플레이어 생성 (맵 중앙)
-            _localPlayer = new PlayerState
-            {
-                PlayerId = 1,
-                Nickname = "나",
-                X = GameConfig.MAP_WIDTH  / 2,
-                Y = GameConfig.MAP_HEIGHT / 2,
-                Score = 0,
-                IsLocal = true,
-            };
-
-            _playerObject = SpriteFactory.CreateSpriteObject(
-                "LocalPlayer", SpriteFactory.Circle,
-                GameConfig.PlayerColors[0],
-                _localPlayer.WorldPosition,
-                0.8f, 10, null);
-
-            // 상태 초기화
-            //
-            //   ★ 8주차 : 여기서 판을 시작하지 않습니다
-            //
-            //     7주차까지는 클라이언트가 60초를 세고, 끝나면 "내 점수" 를 정했습니다.
-            //     이제 판은 서버가 시작합니다. ROUND_START 가 와야 움직일 수 있습니다.
-            _remainTime     = 0f;
-            _isPlaying      = false;
-            _moveTimer      = 0f;
-
-            ShowWaiting("서버가 판을 시작하기를 기다리는 중...");
-
-            UpdateUI();
-        }
-
         // ═══════════════════════════════════════
         // 매 프레임
         // ═══════════════════════════════════════
         private void Update()
         {
-            // ── 3주차 추가 : 서버에서 온 메시지 처리 ──
-            ProcessServerMessages();
+            ProcessServerMessages();   // TCP : 환영 · 채팅 · 게임 시작/끝 · 웨이브 · 사건
+            ProcessGameInfo();         // UDP : 단계 · 웨이브 · 코어 HP
+            ProcessPlayers();          // UDP : 전원 위치 · HP · 쓰러짐 (내 것은 보정)
+            ProcessEnemies();          // UDP : 적
+            ProcessBullets();          // UDP : 총알
+            Animate();                 // 부드럽게 이동 · 깜빡임
+            CheckConnection();
 
-            // ── 6주차 : 위치도 아이템도 전부 서버가 보내줍니다 ──
-            ProcessRemotePositions();  // 내 캐릭터 포함 전원 위치 갱신
-            ProcessServerItems();      // 서버가 뿌린 아이템 갱신
-            InterpolateRemotes();      // 부드럽게 이동
-
-            // 종료
             if (Input.GetKeyDown(KeyCode.Escape))
             {
 #if UNITY_EDITOR
@@ -447,313 +216,799 @@ namespace BattleArena
                 return;
             }
 
-            // ── 예측 끄기/켜기 ──
-            //
-            //   끄면 서버 답을 기다리는 동작이 됩니다.
-            //   로컬 서버라 차이가 작지만, 서버를 다른 PC 에 두면
-            //   확실히 느껴집니다. 예제 H 로는 지연을 직접 넣어볼 수 있습니다.
+            // P : 예측 끄기 / 켜기 — 끄면 서버 답을 기다려서 조작이 무거워집니다
             if (Input.GetKeyDown(KeyCode.P))
             {
                 _predictOn = !_predictOn;
                 _corrections = 0;
-                AddChat(_predictOn
-                    ? "예측 ON — 키를 누르면 바로 움직입니다"
-                    : "예측 OFF — 서버 답이 와야 움직입니다");
+                AddChat(_predictOn ? "예측 ON — 키를 누르면 바로 움직입니다"
+                                   : "예측 OFF — 서버 답이 와야 움직입니다");
             }
-
             UpdatePredictText();
 
-            // 재접속 (8주차 : 판은 서버가 다시 시작해 줍니다)
             if (Input.GetKeyDown(KeyCode.R))
             {
-                StartGame();
                 ConnectToServer();
                 return;
             }
 
-            // 결과 화면의 "다음 판까지 N초"
-            if (!_isPlaying && _nextRoundIn > 0f)
+            // 결과 화면의 "다음 게임까지 N초"
+            if (_nextRoundIn > 0f && _resultPanel.activeSelf)
             {
                 _nextRoundIn -= Time.deltaTime;
-                if (_resultHint != null)
-                    _resultHint.text = $"다음 판까지 {Mathf.CeilToInt(Mathf.Max(0f, _nextRoundIn))}초";
+                _resultHint.text = $"다음 게임까지 {Mathf.CeilToInt(Mathf.Max(0f, _nextRoundIn))}초";
             }
 
-            if (!_isPlaying) return;
-
-            HandleInput();
-            UpdateTimer();
+            HandleQuickChat();
+            HandleMove();
+            HandleFire();
         }
 
-        /// <summary>
-        /// 서버에서 받은 패킷 처리
-        ///
-        /// 수신은 백그라운드 쓰레드에서 하고,
-        /// 실제 처리(UI 변경)는 여기 메인 쓰레드에서 합니다.
-        /// Unity는 다른 쓰레드에서 UI를 건드릴 수 없기 때문입니다.
-        /// </summary>
+        // ═══════════════════════════════════════
+        // TCP 메시지
+        // ═══════════════════════════════════════
         private void ProcessServerMessages()
         {
             if (_network == null) return;
 
             while (_network.TryGetMessage(out string json))
             {
-                Debug.Log($"[수신] {json}");
-
                 int type = JsonUtilityWrapper.GetInt(json, "Type");
 
                 switch (type)
                 {
-                    case 11:  // 환영 메시지
+                    case 11:  // 환영 — 서버가 정한 내 번호로 UDP 시작
                     {
-                        string msg = JsonUtilityWrapper.GetString(json, "Message");
-                        AddChat(msg);
+                        AddChat(JsonUtilityWrapper.GetString(json, "Message"));
 
-                        // ── 8주차 추가 ──
-                        // 서버가 DB 에서 확인한 이름을 씁니다 (길면 서버가 자릅니다)
                         string serverNick = JsonUtilityWrapper.GetString(json, "Nickname");
                         if (!string.IsNullOrEmpty(serverNick)) _nickname = serverNick;
+                        SetStatus("● 서버 연결됨 · " + _nickname, new Color(0.18f, 0.75f, 0.44f));
 
-                        // ── 5주차 추가 ──
-                        // 서버가 알려준 내 플레이어 ID로 UDP를 시작합니다.
-                        // UDP 패킷에 이 ID를 넣어야 서버가 누구인지 압니다.
                         _myPlayerId = JsonUtilityWrapper.GetInt(json, "PlayerId");
-
                         if (_myPlayerId > 0)
                         {
-                            // ★ 재접속 대비 : 이전 UDP 클라이언트를 반드시 닫습니다
-                            //
-                            //   안 닫으면 옛 소켓이 옛 포트에서 계속 살아 있고,
-                            //   서버가 그 옛 주소로 STATE를 보냅니다.
-                            //   새 소켓의 큐는 영원히 비어 있게 됩니다.
-                            //   → 재접속하면 다른 사람이 안 보이던 원인
+                            // ★ 재접속 대비 : 이전 UDP 를 반드시 닫습니다 (옛 포트로 STATE 가 가는 문제)
                             _udp?.Stop();
-
                             _udp = new UdpNetworkClient();
                             _udp.Start(_myPlayerId);
 
-                            // 새 연결이면 시퀀스가 1부터 다시 시작하므로
-                            //         예전 입력 기록은 버려야 합니다.
-                            //         안 버리면 보정이 엉뚱한 좌표를 계산합니다.
+                            // 새 연결이면 번호가 1부터 다시 시작 → 예전 입력 기록은 버립니다
                             _pendingInputs.Clear();
                             _corrections = 0;
                             _lastAck     = 0;
-
-                            AddChat("위치 동기화를 시작합니다.");
+                            _localPlayer.PlayerId = _myPlayerId;
+                            _localPlayer.Nickname = _nickname;
+                            _me.Nickname = _nickname;
+                            ShowPanel("게임 준비 중...", "곧 게임이 시작됩니다");
                         }
                         break;
                     }
 
-                    case 20:  // 입장 알림
-                    case 21:  // 퇴장 알림
-                    {
-                        string msg = JsonUtilityWrapper.GetString(json, "Message");
-                        AddChat(msg);
+                    case 20:  // 입장
+                    case 21:  // 퇴장
+                        AddChat(JsonUtilityWrapper.GetString(json, "Message"));
                         break;
-                    }
 
-                    // ── 9주차 추가 ──
-                    //   채팅과 서버 알림("랭킹 : 전체 3위 (최고 40점)")을 표시합니다
-                    case 12:  // 채팅 · 서버 알림
+                    case 12:  // 채팅 · 서버 알림 ("랭킹 : 전체 3위 ...")
                     {
                         string nick = JsonUtilityWrapper.GetString(json, "Nickname");
                         string msg  = JsonUtilityWrapper.GetString(json, "Message");
-                        AddChat($"{nick} : {msg}");
+                        AddChat(string.IsNullOrEmpty(nick) ? msg : $"{nick} : {msg}");
                         break;
                     }
 
-                    // ── 6주차 추가 ──
-                    //   놓치면 점수가 틀어지는 것들이라 TCP로 옵니다
-
-                    case 30:  // 누가 아이템을 먹었다
-                    {
-                        string nick = JsonUtilityWrapper.GetString(json, "Nickname");
-                        int who     = JsonUtilityWrapper.GetInt(json, "PlayerId");
-                        int points  = JsonUtilityWrapper.GetInt(json, "Points");
-                        int kind    = JsonUtilityWrapper.GetInt(json, "ItemType");
-                        string what = kind == (int)ItemType.Gem ? "보석" : "코인";
-                        if (points <= 0) points = 1;
-
-                        AddChat(who == _myPlayerId
-                            ? $"{what}을 먹었습니다! +{points}"
-                            : $"{nick}님이 {what}을 먹었습니다. +{points}");
+                    case 31:  // 점수판 — 점수는 STATE 에도 있어서 여기서는 따로 할 일 없음
                         break;
-                    }
 
-                    // ── 8주차 추가 : 판은 서버가 시작하고 끝냅니다 ──
-
-                    case 40:  // 판 시작 (중간에 들어오면 남은 시간이 옵니다)
+                    case 40:  // 게임 시작 (중간에 들어와도 옵니다)
                     {
-                        _roundNo    = JsonUtilityWrapper.GetInt(json, "RoundNo");
-                        _remainTime = JsonUtilityWrapper.GetInt(json, "Seconds");
-                        _isPlaying  = true;
+                        _roundNo = JsonUtilityWrapper.GetInt(json, "RoundNo");
+                        int waves = JsonUtilityWrapper.GetInt(json, "WaveCount");
+                        int coreMax = JsonUtilityWrapper.GetInt(json, "CoreMaxHp");
+                        if (waves > 0)   _game.WaveCount = waves;
+                        if (coreMax > 0) _game.CoreMaxHp = coreMax;
                         _nextRoundIn = 0f;
-
-                        if (_localPlayer != null) _localPlayer.Score = 0;
-                        _resultPanel.SetActive(false);
-
-                        AddChat($"── {_roundNo}판 시작! ({Mathf.CeilToInt(_remainTime)}초) ──");
-                        UpdateUI();
+                        HidePanel();
+                        AddChat($"── {_roundNo}번째 게임 시작! 웨이브 {_game.WaveCount}개 동안 코어를 지키세요 ──");
+                        ShowBanner("코어를 지켜라!", new Color(0.55f, 0.85f, 0.98f));
                         break;
                     }
 
-                    case 41:  // 판 끝 — 순위는 서버가 정합니다
+                    case 41:  // 게임 끝 — 승패 · 순위는 서버가 정합니다
                     {
-                        string board = JsonUtilityWrapper.GetString(json, "Board");
                         _nextRoundIn = JsonUtilityWrapper.GetInt(json, "NextInSec");
-                        EndGame(JsonUtilityWrapper.GetInt(json, "RoundNo"), board);
+                        ShowResult(json);
                         break;
                     }
 
-                    case 31:  // 점수판
+                    case 50:  // 웨이브 준비 · 시작 · 클리어
                     {
-                        _scoreBoard = JsonUtilityWrapper.GetString(json, "Board");
-                        ApplyScoreBoard();
+                        string kind = JsonUtilityWrapper.GetString(json, "Kind");
+                        string msg  = JsonUtilityWrapper.GetString(json, "Message");
+                        AddChat(msg);
+                        if (kind == "start")      ShowBanner($"웨이브 {JsonUtilityWrapper.GetInt(json, "Wave")} 시작!", new Color(0.98f, 0.62f, 0.40f));
+                        else if (kind == "clear") ShowBanner($"웨이브 {JsonUtilityWrapper.GetInt(json, "Wave")} 클리어!", new Color(0.55f, 0.95f, 0.55f));
                         break;
                     }
+
+                    case 51:  // 사건 — 처치 · 쓰러짐 · 부활 · 코어 피격
+                        HandleEvent(json);
+                        break;
                 }
             }
         }
 
-        // ═══════════════════════════════════════
-        // [5주차] UDP 위치 동기화
-        // ═══════════════════════════════════════
+        private void HandleEvent(string json)
+        {
+            string kind = JsonUtilityWrapper.GetString(json, "Kind");
+            string msg  = JsonUtilityWrapper.GetString(json, "Message");
+            int    who  = JsonUtilityWrapper.GetInt(json, "PlayerId");
 
-        /// <summary>
-        /// 내 위치를 서버로 보냅니다 (초당 30번)
-        ///
-        /// 매 프레임 보내면 낭비입니다.
-        /// 모니터가 144Hz면 초당 144번 보내게 되니까요.
-        /// 30번이면 사람 눈에는 충분합니다.
-        /// </summary>
-        /// <summary>
-        /// 서버가 보내준 전체 플레이어 위치를 반영합니다
-        /// </summary>
-        private void ProcessRemotePositions()
+            switch (kind)
+            {
+                case "kill":
+                    if (who == _myPlayerId) AddChat(msg);      // 남의 처치까지 다 띄우면 채팅이 넘칩니다
+                    break;
+                case "down":
+                    AddChat(msg);
+                    if (who == _myPlayerId)
+                        ShowBanner("쓰러졌습니다! 동료가 옆에 3초 서 있으면 부활", new Color(0.98f, 0.45f, 0.45f));
+                    else
+                        ShowBanner($"{JsonUtilityWrapper.GetString(json, "Nickname")} 쓰러짐! 옆으로 가서 살려 주세요", new Color(0.98f, 0.70f, 0.40f));
+                    break;
+                case "revive":
+                    AddChat(msg);
+                    if (who == _myPlayerId) ShowBanner("동료를 살렸습니다! +15", new Color(0.55f, 0.95f, 0.55f));
+                    break;
+                case "core":
+                    _coreFlash = 0.25f;                        // 코어 피격은 깜빡임으로만
+                    break;
+            }
+        }
+
+        // ═══════════════════════════════════════
+        // UDP : GAME — 단계 · 웨이브 · 코어
+        // ═══════════════════════════════════════
+        private void ProcessGameInfo()
         {
             if (_udp == null || !_udp.IsRunning) return;
+            if (!_udp.TryGetLatestGame(out GameInfo g)) return;
 
+            _game = g;
+
+            if (g.Phase != _lastPhase)
+            {
+                // 준비 · 전투로 들어오면 대기 · 결과 화면을 닫습니다
+                if ((g.Phase == 1 || g.Phase == 2) && _lastPhase != 1 && _lastPhase != 2) HidePanel();
+                if (g.Phase == 0) ShowPanel("게임 준비 중...", "곧 게임이 시작됩니다");
+                if (g.Phase == 3 && !_resultPanel.activeSelf) ShowPanel("다음 게임을 기다리는 중...", "");   // 결과 화면 중에 들어옴
+                _lastPhase = g.Phase;
+            }
+
+            if (_lastCoreHp >= 0 && g.CoreHp < _lastCoreHp) _coreFlash = 0.25f;
+            _lastCoreHp = g.CoreHp;
+
+            // 상단 가운데 글자
+            switch (g.Phase)
+            {
+                case 0: _waveText.text = "대기 중"; break;
+                case 1:
+                    _waveText.text = g.Wave == 0
+                        ? $"{g.RemainSec}초 뒤 웨이브 1 시작"
+                        : $"웨이브 {g.Wave}/{g.WaveCount} 클리어 · {g.RemainSec}초 뒤 다음 웨이브";
+                    break;
+                case 2: _waveText.text = $"웨이브 {g.Wave}/{g.WaveCount}  ·  남은 적 {g.EnemiesLeft}"; break;
+                case 3: _waveText.text = "게임 끝"; break;
+            }
+
+            // 코어 HP 막대
+            float ratio = g.CoreMaxHp > 0 ? Mathf.Clamp01((float)g.CoreHp / g.CoreMaxHp) : 0f;
+            _coreBarFill.sizeDelta = new Vector2(CORE_BAR_WIDTH * ratio, _coreBarFill.sizeDelta.y);
+            _coreBarFillImage.color = CoreColor(ratio);
+            _coreBarText.text = $"코어 HP  {g.CoreHp} / {g.CoreMaxHp}";
+            _coreLabel.text = g.CoreHp.ToString();
+        }
+
+        private static Color CoreColor(float ratio)
+        {
+            // 가득 → 하늘색, 절반 → 노랑, 거의 없음 → 빨강
+            Color low = new Color(0.98f, 0.30f, 0.30f);
+            Color mid = new Color(0.98f, 0.85f, 0.35f);
+            return ratio > 0.5f
+                ? Color.Lerp(mid, GameConfig.ColorCore, (ratio - 0.5f) * 2f)
+                : Color.Lerp(low, mid, ratio * 2f);
+        }
+
+        // ═══════════════════════════════════════
+        // UDP : STATE — 전원 위치 · HP · 쓰러짐 · 점수
+        // ═══════════════════════════════════════
+        private void ProcessPlayers()
+        {
+            if (_udp == null || !_udp.IsRunning) return;
             if (!_udp.TryGetLatestState(out List<RemotePlayer> players, out int ackSeq)) return;
             if (players == null) return;
 
             _lastAck = ackSeq;
+            _team = players;
 
-            // 이번에 들어온 플레이어 ID 목록
             HashSet<int> alive = new HashSet<int>();
-
             foreach (var p in players)
             {
-                // ★ 내 캐릭터는 "맞춰보기" 를 합니다
-                //
-                //   서버가 준 좌표를 그대로 쓰면
-                //   내 입력이 왕복 시간만큼 늦게 반영됩니다.
-                //
-                //   이미 예측으로 움직여 놓았으니,
-                //   서버 답이 오면 맞는지 확인만 합니다.
                 if (p.PlayerId == _myPlayerId)
                 {
-                    ReconcileLocal(p.X, p.Y, ackSeq);
+                    ApplyMyState(p, ackSeq);
                     continue;
                 }
 
                 alive.Add(p.PlayerId);
-
-                Vector3 worldPos = PlayerState.GridToWorld(p.X, p.Y);
-                _remoteTargets[p.PlayerId] = worldPos;
-
-                // 처음 보는 플레이어면 캐릭터를 만듭니다
-                if (!_remoteObjects.ContainsKey(p.PlayerId))
+                if (!_remotes.TryGetValue(p.PlayerId, out Avatar a))
                 {
-                    CreateRemotePlayer(p, worldPos);
+                    Color color = GameConfig.PlayerColors[1 + (p.PlayerId % (GameConfig.PlayerColors.Length - 1))];
+                    a = CreateAvatar($"Remote_{p.PlayerId}", color, PlayerState.GridToWorld(p.X, p.Y), 9);
+                    _remotes[p.PlayerId] = a;
                     AddChat($"{p.Nickname}님이 보이기 시작했습니다.");
                 }
-
-                // 닉네임 라벨 위치 갱신
-                if (_remoteLabels.TryGetValue(p.PlayerId, out GameObject label) && label != null)
-                    label.transform.position = _remoteObjects[p.PlayerId].transform.position
-                                               + Vector3.up * 0.65f;
+                a.Nickname = p.Nickname;
+                a.Target   = PlayerState.GridToWorld(p.X, p.Y);
+                StyleAvatar(a, p.Hp, p.Downed, p.RevivePct);
             }
 
-            // 목록에서 사라진 플레이어는 캐릭터를 지웁니다
-            RemoveDisappeared(alive);
+            // 목록에서 사라진 플레이어는 지웁니다
+            var gone = new List<int>();
+            foreach (int id in _remotes.Keys) if (!alive.Contains(id)) gone.Add(id);
+            foreach (int id in gone)
+            {
+                DestroyAvatar(_remotes[id]);
+                _remotes.Remove(id);
+            }
+
+            UpdateHud();
         }
 
-        /// <summary>다른 플레이어 캐릭터 만들기</summary>
-        private void CreateRemotePlayer(RemotePlayer p, Vector3 pos)
+        private void ApplyMyState(RemotePlayer p, int ackSeq)
         {
-            // 플레이어 ID로 색을 정합니다 (1~3번 색 사용, 0번은 내 색)
-            Color color = GameConfig.PlayerColors[
-                1 + (p.PlayerId % (GameConfig.PlayerColors.Length - 1))];
+            bool wasDowned = _localPlayer.Downed;
 
-            GameObject go = SpriteFactory.CreateSpriteObject(
-                $"Remote_{p.PlayerId}", SpriteFactory.Circle,
-                color, pos, 0.8f, 9, null);
+            _localPlayer.Hp        = p.Hp;
+            _localPlayer.Downed    = p.Downed;
+            _localPlayer.RevivePct = p.RevivePct;
+            _localPlayer.Score     = p.Score;
 
-            _remoteObjects[p.PlayerId] = go;
+            if (!_meVisible)
+            {
+                // 처음 받은 내 자리 (서버가 정한 시작 칸)
+                _meVisible = true;
+                _me.Body.SetActive(true);
+                _aimDot.SetActive(true);
+                _localPlayer.X = p.X;
+                _localPlayer.Y = p.Y;
+                _pendingInputs.Clear();
+            }
 
-            // 머리 위 닉네임
-            GameObject labelGo = new GameObject($"Label_{p.PlayerId}");
-            labelGo.transform.position = pos + Vector3.up * 0.65f;
+            // 쓰러지면 서버가 내 입력 줄을 버립니다 → 예측 기록도 버리고 서버 자리로
+            if (p.Downed || wasDowned)
+            {
+                _pendingInputs.Clear();
+                _localPlayer.X = p.X;
+                _localPlayer.Y = p.Y;
+                DrawLocalPlayer();
+            }
+            else
+            {
+                ReconcileLocal(p.X, p.Y, ackSeq);
+            }
 
-            TextMesh tm = labelGo.AddComponent<TextMesh>();
-            tm.text = p.Nickname;
+            StyleAvatar(_me, p.Hp, p.Downed, p.RevivePct);
+        }
+
+        // ═══════════════════════════════════════
+        // UDP : ENEMIES · BULLETS — 받아서 그리기만
+        // ═══════════════════════════════════════
+        private void ProcessEnemies()
+        {
+            if (_udp == null || !_udp.IsRunning) return;
+            if (!_udp.TryGetLatestEnemies(out List<RemoteEnemy> list)) return;
+
+            var alive = new HashSet<int>();
+            foreach (var e in list)
+            {
+                alive.Add(e.Id);
+                Vector3 pos = PlayerState.GridToWorld(e.X, e.Y);
+                if (!_enemies.TryGetValue(e.Id, out Actor a))
+                {
+                    int kind = Mathf.Clamp(e.Kind, 0, GameConfig.EnemyColors.Length - 1);
+                    a = new Actor { Kind = kind, Target = pos };
+                    a.Body = SpriteFactory.CreateSpriteObject(
+                        $"Enemy_{e.Id}",
+                        kind == 2 ? SpriteFactory.Square : SpriteFactory.Circle,
+                        GameConfig.EnemyColors[kind], pos, GameConfig.EnemySizes[kind], 8, null);
+                    if (kind == 2) a.HpLabel = CreateLabel($"EnemyHp_{e.Id}", pos, Color.white, 0.07f);
+                    _enemies[e.Id] = a;
+                }
+                a.Target = pos;
+                if (a.HpLabel != null) a.HpLabel.text = e.Hp.ToString();
+            }
+
+            RemoveMissing(_enemies, alive, true);
+        }
+
+        private void ProcessBullets()
+        {
+            if (_udp == null || !_udp.IsRunning) return;
+            if (!_udp.TryGetLatestBullets(out List<RemoteBullet> list)) return;
+
+            var alive = new HashSet<int>();
+            foreach (var b in list)
+            {
+                alive.Add(b.Id);
+                Vector3 pos = PlayerState.GridToWorld(b.X, b.Y);
+                if (!_bullets.TryGetValue(b.Id, out Actor a))
+                {
+                    bool mine = b.OwnerId == _myPlayerId;
+                    a = new Actor { Target = pos };
+                    a.Body = SpriteFactory.CreateSpriteObject(
+                        $"Bullet_{b.Id}", SpriteFactory.Circle,
+                        mine ? GameConfig.ColorMyBullet : GameConfig.ColorBullet, pos, 0.24f, 12, null);
+                    _bullets[b.Id] = a;
+                }
+                a.Target = pos;
+            }
+
+            RemoveMissing(_bullets, alive, false);
+        }
+
+        private void RemoveMissing(Dictionary<int, Actor> dict, HashSet<int> alive, bool pop)
+        {
+            var gone = new List<int>();
+            foreach (var kv in dict) if (!alive.Contains(kv.Key)) gone.Add(kv.Key);
+            foreach (int id in gone)
+            {
+                Actor a = dict[id];
+                if (pop && a.Body != null)
+                {
+                    // 사라질 때 잠깐 번쩍 (맞아서 죽었거나 코어에 부딪힘)
+                    GameObject flash = SpriteFactory.CreateSpriteObject(
+                        "Pop", SpriteFactory.Circle, new Color(1f, 1f, 1f, 0.7f),
+                        a.Body.transform.position, 0.9f, 13, null);
+                    Destroy(flash, 0.12f);
+                }
+                if (a.Body != null) Destroy(a.Body);
+                if (a.HpLabel != null) Destroy(a.HpLabel.gameObject);
+                dict.Remove(id);
+            }
+        }
+
+        // ═══════════════════════════════════════
+        // 부드럽게 이동 (5주차 Lerp) · 깜빡임
+        // ═══════════════════════════════════════
+        private void Animate()
+        {
+            foreach (var a in _remotes.Values)
+            {
+                if (a.Body == null) continue;
+                a.Body.transform.position = Vector3.Lerp(a.Body.transform.position, a.Target, Time.deltaTime * 12f);
+                PlaceAvatarParts(a);
+            }
+            if (_me != null && _me.Body != null)
+            {
+                PlaceAvatarParts(_me);
+                _aimDot.transform.position = _me.Body.transform.position
+                    + new Vector3(_localPlayer.FacingDx, _localPlayer.FacingDy, 0f).normalized * 0.5f;
+                _aimDot.SetActive(_meVisible && !_localPlayer.Downed);
+            }
+
+            foreach (var a in _enemies.Values)
+            {
+                if (a.Body == null) continue;
+                a.Body.transform.position = Vector3.Lerp(a.Body.transform.position, a.Target, Time.deltaTime * 10f);
+                if (a.HpLabel != null) a.HpLabel.transform.position = a.Body.transform.position;
+            }
+            foreach (var a in _bullets.Values)
+            {
+                if (a.Body == null) continue;
+                a.Body.transform.position = Vector3.Lerp(a.Body.transform.position, a.Target, Time.deltaTime * 25f);
+            }
+
+            // 코어 피격 깜빡임
+            float ratio = _game.CoreMaxHp > 0 ? Mathf.Clamp01((float)_game.CoreHp / _game.CoreMaxHp) : 0f;
+            Color c = CoreColor(ratio);
+            if (_coreFlash > 0f)
+            {
+                _coreFlash -= Time.deltaTime;
+                c = Color.Lerp(c, Color.white, 0.7f);
+            }
+            _coreRenderer.color = c;
+
+            // 가운데 큰 글자는 2.5초 뒤 사라짐
+            if (_bannerTimer > 0f)
+            {
+                _bannerTimer -= Time.deltaTime;
+                Color bc = _bannerText.color;
+                bc.a = Mathf.Clamp01(_bannerTimer / 0.5f);
+                _bannerText.color = bc;
+            }
+        }
+
+        // ═══════════════════════════════════════
+        // 입력 — 이동
+        // ═══════════════════════════════════════
+        private void HandleMove()
+        {
+            _moveTimer -= Time.deltaTime;
+            if (_moveTimer > 0f) return;
+            if (_udp == null || !_udp.IsRunning || !_meVisible) return;
+            if (_localPlayer.Downed) return;         // 쓰러지면 못 움직입니다 (서버도 무시)
+
+            int dx = 0, dy = 0;
+            if (Input.GetKey(KeyCode.W)) dy =  1;
+            if (Input.GetKey(KeyCode.S)) dy = -1;
+            if (Input.GetKey(KeyCode.A)) dx = -1;
+            if (Input.GetKey(KeyCode.D)) dx =  1;
+            if (dx == 0 && dy == 0) return;
+
+            _moveTimer = GameConfig.MOVE_COOLDOWN;
+            _localPlayer.FacingDx = dx;
+            _localPlayer.FacingDy = dy;
+
+            int seq = _udp.SendDirection(dx, dy);
+            if (seq == 0) return;
+
+            // 서버가 "이 번호까지 처리했다" 고 알려줄 때까지 기억해 둡니다
+            _pendingInputs.Add(new PendingInput { Seq = seq, Dx = dx, Dy = dy });
+
+            // ★ 예측 : 서버와 같은 계산(StepGrid)을 먼저 해서 화면에 반영
+            if (_predictOn)
+            {
+                StepGrid(_localPlayer, dx, dy);
+                DrawLocalPlayer();
+            }
+        }
+
+        /// <summary>서버 GameLoop.StepGrid 와 같은 규칙 — 맵 밖 X · 코어 칸 X</summary>
+        private static void StepGrid(PlayerState p, int dx, int dy)
+        {
+            int nx = Mathf.Clamp(p.X + dx, 0, GameConfig.MAP_WIDTH  - 1);
+            int ny = Mathf.Clamp(p.Y + dy, 0, GameConfig.MAP_HEIGHT - 1);
+            if (GameConfig.IsCore(nx, ny)) return;   // 코어 칸은 막혀 있음
+            p.X = nx;
+            p.Y = ny;
+        }
+
+        private void DrawLocalPlayer()
+        {
+            if (_me == null || _me.Body == null) return;
+            _me.Body.transform.position = PlayerState.GridToWorld(_localPlayer.X, _localPlayer.Y);
+        }
+
+        // ═══════════════════════════════════════
+        // 보정 (Server Reconciliation) — 6주차 그대로
+        //
+        //    1. 서버가 처리했다는 입력은 목록에서 지운다
+        //    2. 서버가 알려준 좌표를 출발점으로 삼는다      ← 서버가 진실
+        //    3. 아직 확인 안 된 입력을 다시 적용한다
+        // ═══════════════════════════════════════
+        private void ReconcileLocal(int serverX, int serverY, int ackSeq)
+        {
+            _pendingInputs.RemoveAll(i => i.Seq <= ackSeq);
+
+            if (!_predictOn)
+            {
+                _localPlayer.X = serverX;
+                _localPlayer.Y = serverY;
+                DrawLocalPlayer();
+                return;
+            }
+
+            int beforeX = _localPlayer.X;
+            int beforeY = _localPlayer.Y;
+
+            _localPlayer.X = serverX;
+            _localPlayer.Y = serverY;
+            for (int i = 0; i < _pendingInputs.Count; i++)
+                StepGrid(_localPlayer, _pendingInputs[i].Dx, _pendingInputs[i].Dy);
+
+            if (_localPlayer.X != beforeX || _localPlayer.Y != beforeY) _corrections++;
+            DrawLocalPlayer();
+        }
+
+        // ═══════════════════════════════════════
+        // 입력 — 사격
+        //
+        //   보내는 것은 방향뿐입니다. 총알은 서버가 만들고, 맞았는지도 서버가 봅니다.
+        //   여기서 쿨타임을 지키는 건 "패킷 낭비를 줄이려고" 일 뿐,
+        //   클라가 더 빨리 보내도 서버가 FIRE_TICKS 로 막습니다.
+        // ═══════════════════════════════════════
+        private void HandleFire()
+        {
+            _fireTimer -= Time.deltaTime;
+            if (_fireTimer > 0f) return;
+            if (_udp == null || !_udp.IsRunning || !_meVisible) return;
+            if (_localPlayer.Downed || _game.Phase != 2) return;   // 전투 중에만
+
+            int dx = 0, dy = 0;
+
+            // 방향키 : 그 방향 (두 개 같이 누르면 대각선)
+            if (Input.GetKey(KeyCode.UpArrow))    dy =  1;
+            if (Input.GetKey(KeyCode.DownArrow))  dy = -1;
+            if (Input.GetKey(KeyCode.LeftArrow))  dx = -1;
+            if (Input.GetKey(KeyCode.RightArrow)) dx =  1;
+
+            // 스페이스 : 바라보는 방향
+            if (dx == 0 && dy == 0 && Input.GetKey(KeyCode.Space))
+            {
+                dx = _localPlayer.FacingDx;
+                dy = _localPlayer.FacingDy;
+            }
+
+            // 마우스 왼쪽 : 커서 쪽으로 8방향
+            if (dx == 0 && dy == 0 && Input.GetMouseButton(0) && Camera.main != null)
+            {
+                Vector3 world = Camera.main.ScreenToWorldPoint(Input.mousePosition);
+                Vector2 grid  = PlayerState.WorldToGrid(world);
+                Vector2 d     = new Vector2(grid.x - _localPlayer.X, grid.y - _localPlayer.Y);
+                if (d.sqrMagnitude > 0.04f) SnapTo8(d, out dx, out dy);
+            }
+
+            if (dx == 0 && dy == 0) return;
+
+            _fireTimer = GameConfig.FIRE_COOLDOWN;
+            _localPlayer.FacingDx = dx;
+            _localPlayer.FacingDy = dy;
+            _udp.SendFire(dx, dy);
+        }
+
+        /// <summary>방향을 가장 가까운 8방향으로 (45도 단위)</summary>
+        private static void SnapTo8(Vector2 d, out int dx, out int dy)
+        {
+            float angle = Mathf.Atan2(d.y, d.x) * Mathf.Rad2Deg;      // -180 ~ 180
+            int sector = Mathf.RoundToInt(angle / 45f);                 // -4 ~ 4
+            float rad = sector * 45f * Mathf.Deg2Rad;
+            dx = Mathf.RoundToInt(Mathf.Cos(rad));
+            dy = Mathf.RoundToInt(Mathf.Sin(rad));
+        }
+
+        // ═══════════════════════════════════════
+        // 빠른 채팅 (협동용) — 서버 CHAT 패킷 그대로
+        // ═══════════════════════════════════════
+        private void HandleQuickChat()
+        {
+            if (_network == null || !_network.IsConnected || _myPlayerId == 0) return;
+
+            string msg = null;
+            if (Input.GetKeyDown(KeyCode.Alpha1)) msg = "도와줘! 나 좀 살려 줘";
+            if (Input.GetKeyDown(KeyCode.Alpha2)) msg = "코어 쪽 적 막아 줘!";
+            if (Input.GetKeyDown(KeyCode.Alpha3)) msg = "고마워!";
+            if (msg != null) _ = _network.SendAsync(new { Type = 2, Message = msg });
+        }
+
+        private void CheckConnection()
+        {
+            if (!_wasConnected || _network == null || _network.IsConnected) return;
+            _wasConnected = false;
+            SetStatus("● 서버 연결 끊김 (R 재접속)", new Color(0.98f, 0.45f, 0.45f));
+            ShowPanel("서버와 연결이 끊겼습니다", "R 키를 눌러 다시 접속하세요");
+            AddChat("서버와 연결이 끊겼습니다.");
+        }
+
+        // ═══════════════════════════════════════
+        // 결과 화면
+        //   Board = "순위,닉네임,점수,처치,부활|..."
+        // ═══════════════════════════════════════
+        private void ShowResult(string json)
+        {
+            string result = JsonUtilityWrapper.GetString(json, "Result");
+            string reason = JsonUtilityWrapper.GetString(json, "Reason");
+            string board  = JsonUtilityWrapper.GetString(json, "Board");
+            int wave      = JsonUtilityWrapper.GetInt(json, "Wave");
+            int waveCount = JsonUtilityWrapper.GetInt(json, "WaveCount");
+            int roundNo   = JsonUtilityWrapper.GetInt(json, "RoundNo");
+            bool win      = result == "WIN";
+
+            var sb = new System.Text.StringBuilder();
+            sb.Append(win ? "<color=#8CF28C>승리!</color>\n" : "<color=#FA6E6E>패배</color>\n");
+            sb.Append($"<size=20>{reason} · 웨이브 {wave}/{waveCount}</size>\n\n");
+            sb.Append("<size=22>");
+            int shown = 0;
+            if (!string.IsNullOrEmpty(board))
+            {
+                foreach (string row in board.Split('|'))
+                {
+                    string[] f = row.Split(',');
+                    if (f.Length < 5) continue;
+                    bool me = f[1] == _nickname;
+                    string line = $"{f[0]}위  {f[1]}   {f[2]}점 · 처치 {f[3]} · 부활 {f[4]}";
+                    sb.Append(me ? $"<color=#FAE894>{line}  ← 나</color>\n" : line + "\n");
+                    if (++shown >= 6) break;
+                }
+            }
+            if (shown == 0) sb.Append("참가자 없음\n");
+            sb.Append("</size>");
+
+            ShowPanel(sb.ToString(), $"다음 게임까지 {Mathf.CeilToInt(_nextRoundIn)}초");
+            AddChat($"── {roundNo}번째 게임 끝 : {(win ? "승리" : "패배")} ──");
+        }
+
+        private void ShowPanel(string text, string hint)
+        {
+            if (_resultPanel == null) return;
+            _resultText.text = text;
+            _resultHint.text = hint;
+            _resultPanel.SetActive(true);
+        }
+
+        private void HidePanel()
+        {
+            if (_resultPanel != null) _resultPanel.SetActive(false);
+        }
+
+        private void ShowBanner(string text, Color color)
+        {
+            _bannerText.text  = text;
+            _bannerText.color = color;
+            _bannerTimer = 2.5f;
+        }
+
+        // ═══════════════════════════════════════
+        // HUD
+        // ═══════════════════════════════════════
+        private void UpdateHud()
+        {
+            _scoreText.text = $"점수  {_localPlayer.Score}";
+
+            if (_localPlayer.Downed)
+            {
+                _hpText.text  = $"쓰러짐 · 부활 {_localPlayer.RevivePct}%";
+                _hpText.color = new Color(0.98f, 0.45f, 0.45f);
+            }
+            else
+            {
+                _hpText.text  = "HP " + new string('●', Mathf.Max(0, _localPlayer.Hp))
+                                      + new string('○', Mathf.Max(0, GameConfig.PLAYER_MAX_HP - _localPlayer.Hp));
+                _hpText.color = _localPlayer.Hp <= 1 ? new Color(0.98f, 0.55f, 0.45f) : new Color(0.98f, 0.75f, 0.75f);
+            }
+
+            // 오른쪽 팀 목록
+            var sb = new System.Text.StringBuilder("<b>팀</b>\n");
+            foreach (var p in _team)
+            {
+                string state = p.Downed ? $"<color=#FA7070>쓰러짐 {p.RevivePct}%</color>" : $"HP {p.Hp}";
+                string name  = p.PlayerId == _myPlayerId ? $"<color=#8CF28C>{p.Nickname}</color>" : p.Nickname;
+                sb.Append($"{name}  {state}  {p.Score}점\n");
+            }
+            _teamText.text = sb.ToString();
+        }
+
+        private void UpdatePredictText()
+        {
+            if (_predictText == null) return;
+            if (_predictOn)
+            {
+                _predictText.text  = $"예측 ON    확인 안 됨 {_pendingInputs.Count}    보정 {_corrections}회    서버 확인 번호 {_lastAck}";
+                _predictText.color = new Color(0.55f, 0.85f, 0.98f);
+            }
+            else
+            {
+                _predictText.text  = "예측 OFF   (서버 답을 기다립니다 — 조작이 무거워집니다)";
+                _predictText.color = new Color(0.98f, 0.62f, 0.14f);
+            }
+        }
+
+        private void SetStatus(string text, Color color)
+        {
+            if (_statusText == null) return;
+            _statusText.text  = text;
+            _statusText.color = color;
+        }
+
+        private void AddChat(string line)
+        {
+            if (string.IsNullOrEmpty(line)) return;
+            _chatLines.Add(line);
+            if (_chatLines.Count > 4) _chatLines.RemoveAt(0);
+            if (_chatLogText != null) _chatLogText.text = string.Join("\n", _chatLines);
+        }
+
+        // ═══════════════════════════════════════
+        // 캐릭터 그리기
+        // ═══════════════════════════════════════
+        private void CreateLocalPlayer()
+        {
+            _localPlayer = new PlayerState { IsLocal = true, Nickname = _nickname };
+            _me = CreateAvatar("LocalPlayer", GameConfig.PlayerColors[0], Vector3.zero, 10);
+            _me.Body.SetActive(false);                    // 서버가 자리를 알려줄 때까지 숨김
+
+            _aimDot = SpriteFactory.CreateSpriteObject(
+                "AimDot", SpriteFactory.Circle, new Color(1f, 1f, 1f, 0.85f), Vector3.zero, 0.16f, 11, null);
+            _aimDot.SetActive(false);
+            _meVisible = false;
+        }
+
+        private Avatar CreateAvatar(string name, Color color, Vector3 pos, int order)
+        {
+            var a = new Avatar { Color = color, Target = pos };
+            a.Body   = SpriteFactory.CreateSpriteObject(name, SpriteFactory.Circle, color, pos, 0.8f, order, null);
+            a.Sprite = a.Body.GetComponent<SpriteRenderer>();
+            a.Label  = CreateLabel(name + "_Label", pos + Vector3.up * 0.65f, color, 0.08f);
+
+            a.Pips = new GameObject[GameConfig.PLAYER_MAX_HP];
+            for (int i = 0; i < a.Pips.Length; i++)
+                a.Pips[i] = SpriteFactory.CreateSpriteObject(
+                    name + "_Hp" + i, SpriteFactory.Circle, new Color(0.98f, 0.35f, 0.35f), pos, 0.15f, order + 1, null);
+            return a;
+        }
+
+        /// <summary>HP · 쓰러짐 · 부활 게이지를 모양으로</summary>
+        private void StyleAvatar(Avatar a, int hp, bool downed, int revivePct)
+        {
+            if (a == null || a.Body == null) return;
+
+            a.Sprite.color = downed ? GameConfig.ColorDowned : a.Color;
+            a.Body.transform.localScale = Vector3.one * (downed ? 0.6f : 0.8f);
+            a.Label.text = downed ? $"{a.Nickname}  [부활 {revivePct}%]" : a.Nickname;
+            a.Label.color = downed ? new Color(0.98f, 0.55f, 0.55f) : a.Color;
+
+            for (int i = 0; i < a.Pips.Length; i++)
+            {
+                var sr = a.Pips[i].GetComponent<SpriteRenderer>();
+                sr.color = i < hp ? new Color(0.98f, 0.35f, 0.35f) : new Color(0.25f, 0.25f, 0.32f);
+                a.Pips[i].SetActive(!downed && a.Body.activeSelf);
+            }
+        }
+
+        private static void PlaceAvatarParts(Avatar a)
+        {
+            Vector3 p = a.Body.transform.position;
+            a.Label.transform.position = p + Vector3.up * 0.65f;
+            a.Label.gameObject.SetActive(a.Body.activeSelf);
+            for (int i = 0; i < a.Pips.Length; i++)
+                a.Pips[i].transform.position = p + new Vector3((i - (a.Pips.Length - 1) * 0.5f) * 0.22f, -0.55f, 0f);
+        }
+
+        private void DestroyAvatar(Avatar a)
+        {
+            if (a.Body != null) Destroy(a.Body);
+            if (a.Label != null) Destroy(a.Label.gameObject);
+            foreach (var pip in a.Pips) if (pip != null) Destroy(pip);
+        }
+
+        private static TextMesh CreateLabel(string name, Vector3 pos, Color color, float size)
+        {
+            GameObject go = new GameObject(name);
+            go.transform.position = pos;
+            TextMesh tm = go.AddComponent<TextMesh>();
+            tm.text = "";
             tm.fontSize = 48;
-            tm.characterSize = 0.08f;
+            tm.characterSize = size;
             tm.anchor = TextAnchor.MiddleCenter;
             tm.color = color;
-
-            MeshRenderer mr = labelGo.GetComponent<MeshRenderer>();
+            MeshRenderer mr = go.GetComponent<MeshRenderer>();
             if (mr != null) mr.sortingOrder = 20;
-
-            _remoteLabels[p.PlayerId] = labelGo;
+            return tm;
         }
 
-        /// <summary>목록에 없는 플레이어 정리</summary>
-        private void RemoveDisappeared(HashSet<int> alive)
+        /// <summary>재접속할 때 남은 것 정리</summary>
+        private void ClearWorld()
         {
-            List<int> toRemove = new List<int>();
-
-            foreach (var id in _remoteObjects.Keys)
-                if (!alive.Contains(id)) toRemove.Add(id);
-
-            foreach (int id in toRemove)
+            foreach (var a in _remotes.Values) DestroyAvatar(a);
+            _remotes.Clear();
+            RemoveMissing(_enemies, new HashSet<int>(), false);
+            RemoveMissing(_bullets, new HashSet<int>(), false);
+            _team = new List<RemotePlayer>();
+            _pendingInputs.Clear();
+            _lastPhase  = -1;
+            _lastCoreHp = -1;
+            if (_me != null)
             {
-                if (_remoteObjects.TryGetValue(id, out GameObject go) && go != null)
-                    Destroy(go);
-                if (_remoteLabels.TryGetValue(id, out GameObject label) && label != null)
-                    Destroy(label);
-
-                _remoteObjects.Remove(id);
-                _remoteLabels.Remove(id);
-                _remoteTargets.Remove(id);
+                _meVisible = false;
+                _me.Body.SetActive(false);
+                _me.Label.gameObject.SetActive(false);
+                foreach (var pip in _me.Pips) pip.SetActive(false);
+                _aimDot.SetActive(false);
+                _localPlayer.Downed = false;
             }
         }
 
-        /// <summary>
-        /// 보간 (Interpolation)
-        ///
-        /// 서버는 초당 30번만 위치를 보냅니다.
-        /// 받은 위치로 바로 순간이동시키면 뚝뚝 끊겨 보입니다.
-        ///
-        /// 그래서 목표 위치를 향해 조금씩 이동시킵니다.
-        /// 한 프레임에 다 가지 않고 나눠서 가는 거예요.
-        /// </summary>
-        private void InterpolateRemotes()
-        {
-            foreach (var pair in _remoteObjects)
-            {
-                GameObject go = pair.Value;
-                if (go == null) continue;
-
-                if (!_remoteTargets.TryGetValue(pair.Key, out Vector3 target)) continue;
-
-                // Lerp : 현재 위치에서 목표 위치로 조금씩
-                go.transform.position = Vector3.Lerp(
-                    go.transform.position, target, Time.deltaTime * 12f);
-            }
-        }
-
-        /// <summary>게임 종료 시 연결도 정리</summary>
         private void OnApplicationQuit()
         {
             _network?.Disconnect();
@@ -766,316 +1021,136 @@ namespace BattleArena
             _udp?.Stop();
         }
 
-        // ─────────────────────────────────────────
-        // 입력 처리
-        // ─────────────────────────────────────────
-        private void HandleInput()
+        // ═══════════════════════════════════════
+        // 카메라 · 맵
+        // ═══════════════════════════════════════
+        private void SetupCamera()
         {
-            _moveTimer -= Time.deltaTime;
-            if (_moveTimer > 0f) return;
-
-            int dx = 0, dy = 0;
-
-            if (Input.GetKey(KeyCode.UpArrow)    || Input.GetKey(KeyCode.W)) dy =  1;
-            if (Input.GetKey(KeyCode.DownArrow)  || Input.GetKey(KeyCode.S)) dy = -1;
-            if (Input.GetKey(KeyCode.LeftArrow)  || Input.GetKey(KeyCode.A)) dx = -1;
-            if (Input.GetKey(KeyCode.RightArrow) || Input.GetKey(KeyCode.D)) dx =  1;
-
-            if (dx == 0 && dy == 0) return;
-
-            _moveTimer = GameConfig.MOVE_COOLDOWN;
-
-            if (_udp == null || !_udp.IsRunning) return;
-
-            // ── 1. 보내고 번호를 받아둡니다 ──
-            int seq = _udp.SendDirection(dx, dy);
-            if (seq == 0) return;
-
-            // ── 2. 아직 확인 안 된 입력으로 적어둡니다 ──
-            //
-            //   서버가 "이 번호까지 처리했다" 고 알려줄 때까지
-            //   이 입력은 "내 예측에만 반영된 상태" 입니다.
-            _pendingInputs.Add(new PendingInput { Seq = seq, Dx = dx, Dy = dy });
-
-            // ── 3. 예측 : 서버를 기다리지 않고 화면을 먼저 움직입니다 ──
-            //
-            //   ★ 여기가 "예측" 입니다.
-            //
-            //     예측 없이 : 방향만 보내고 가만히 기다립니다.
-            //                 STATE 가 와야 캐릭터가 움직입니다.
-            //     예측 있이 : 서버가 어떻게 계산할지 내가 알고 있으니
-            //                 같은 계산을 먼저 해서 화면에 반영합니다.
-            //
-            //   StepGrid 가 서버의 GameLoop.StepPlayers 와 같은 계산입니다.
-            //   같아야 예측이 맞습니다.
-            if (_predictOn)
+            Camera cam = Camera.main;
+            if (cam == null)
             {
-                StepGrid(_localPlayer, dx, dy);
-                DrawLocalPlayer();
+                GameObject camObj = new GameObject("Main Camera");
+                camObj.tag = "MainCamera";
+                cam = camObj.AddComponent<Camera>();
             }
+            cam.orthographic       = true;
+            cam.orthographicSize   = GameConfig.MAP_HEIGHT * 0.5f + 3.2f;   // 위아래 UI 가 맵을 가리지 않게
+            cam.transform.position = new Vector3(0, -0.3f, -10);
+            cam.backgroundColor    = GameConfig.ColorBackground;
+            cam.clearFlags         = CameraClearFlags.SolidColor;
         }
 
-        /// <summary>
-        /// 서버와 똑같은 이동 계산
-        ///
-        /// 서버 : s.X = Math.Clamp(s.X + cmd.Dx, 0, MAP_W - 1);
-        /// 클라 : 아래 한 줄
-        ///
-        /// 이 두 줄이 달라지는 순간 예측이 틀리기 시작합니다.
-        /// 나중에 벽이나 장애물이 생기면 이 함수에도 같이 넣어야 합니다.
-        /// </summary>
-        private static void StepGrid(PlayerState p, int dx, int dy)
+        private void BuildBoard()
         {
-            p.X = Mathf.Clamp(p.X + dx, 0, GameConfig.MAP_WIDTH  - 1);
-            p.Y = Mathf.Clamp(p.Y + dy, 0, GameConfig.MAP_HEIGHT - 1);
+            _boardRoot = new GameObject("Board").transform;
+
+            GameObject bg = SpriteFactory.CreateSpriteObject(
+                "Background", SpriteFactory.Square, new Color(0.07f, 0.09f, 0.18f),
+                Vector3.zero, 1f, -10, _boardRoot);
+            bg.transform.localScale = new Vector3(GameConfig.MAP_WIDTH + 0.6f, GameConfig.MAP_HEIGHT + 0.6f, 1f);
+
+            for (int y = 0; y < GameConfig.MAP_HEIGHT; y++)
+                for (int x = 0; x < GameConfig.MAP_WIDTH; x++)
+                    SpriteFactory.CreateSpriteObject(
+                        $"Grid_{x}_{y}", SpriteFactory.Circle, GameConfig.ColorGrid,
+                        PlayerState.GridToWorld(x, y), 0.12f, -5, _boardRoot);
+
+            // 코어 — 2x2 칸 가운데
+            Vector3 corePos = (PlayerState.GridToWorld(GameConfig.CORE_X0, GameConfig.CORE_Y0)
+                             + PlayerState.GridToWorld(GameConfig.CORE_X1, GameConfig.CORE_Y1)) * 0.5f;
+            _coreObject = SpriteFactory.CreateSpriteObject(
+                "Core", SpriteFactory.Square, GameConfig.ColorCore, corePos, 1.7f, 4, _boardRoot);
+            _coreRenderer = _coreObject.GetComponent<SpriteRenderer>();
+
+            GameObject ring = SpriteFactory.CreateSpriteObject(
+                "CoreRing", SpriteFactory.Square, new Color(0.35f, 0.80f, 0.98f, 0.18f), corePos, 2.1f, 3, _boardRoot);
+            ring.transform.localScale = Vector3.one * 2.1f;
+
+            _coreLabel = CreateLabel("CoreLabel", corePos, new Color(0.05f, 0.08f, 0.18f), 0.11f);
+            _coreLabel.text = "30";
         }
 
-        /// <summary>내 캐릭터를 현재 격자 좌표 자리에 그립니다</summary>
-        private void DrawLocalPlayer()
+        // ═══════════════════════════════════════
+        // UI
+        // ═══════════════════════════════════════
+        private void BuildUI()
         {
-            if (_playerObject == null || _localPlayer == null) return;
+            Canvas canvas = UIBuilder.CreateCanvas("GameCanvas");
+            Transform root = canvas.transform;
 
-            _playerObject.transform.position =
-                PlayerState.GridToWorld(_localPlayer.X, _localPlayer.Y);
-        }
+            // 상단 바
+            UIBuilder.CreatePanel(root, "TopBar", new Color(0.11f, 0.14f, 0.28f, 0.95f),
+                new Vector2(0, 1), new Vector2(1, 1), new Vector2(0.5f, 1), Vector2.zero, new Vector2(0, 70));
 
-        // ─────────────────────────────────────────
-        // 보정 (Server Reconciliation)
-        //
-        //  서버 답이 도착했을 때 하는 일 세 가지입니다.
-        //
-        //    1. 서버가 처리했다는 입력은 목록에서 지운다
-        //    2. 서버가 알려준 좌표를 출발점으로 삼는다      ← 서버가 진실
-        //    3. 아직 확인 안 된 입력을 다시 적용한다
-        //
-        //  예측이 맞았으면 3번 결과가 지금 화면과 같습니다. 아무 일도 없습니다.
-        //  틀렸으면 좌표가 바뀝니다. 그게 게임에서 보이는 "고무줄 현상" 입니다.
-        //
-        //  왜 그냥 서버 좌표로 덮지 않고 다시 적용하나 —
-        //  서버 좌표는 왕복 시간만큼 과거입니다.
-        //  그대로 쓰면 캐릭터가 뒤로 끌려갑니다.
-        //  그 뒤에 보낸 입력을 다시 적용해야 "지금" 자리가 나옵니다.
-        // ─────────────────────────────────────────
-        private void ReconcileLocal(int serverX, int serverY, int ackSeq)
-        {
-            if (_localPlayer == null) return;
+            _scoreText = UIBuilder.CreateText(root, "ScoreText", "점수  0", 30, new Color(0.98f, 0.91f, 0.58f),
+                new Vector2(0, 1), new Vector2(0, 1), new Vector2(0, 1),
+                new Vector2(30, -16), new Vector2(220, 40), TextAnchor.MiddleLeft, FontStyle.Bold);
 
-            // 1. 서버가 처리한 입력은 지웁니다
-            //    예측을 쓰든 안 쓰든 지워야 합니다. 안 지우면 끝없이 쌓입니다.
-            _pendingInputs.RemoveAll(i => i.Seq <= ackSeq);
+            _hpText = UIBuilder.CreateText(root, "HpText", "HP ●●●", 26, new Color(0.98f, 0.75f, 0.75f),
+                new Vector2(0, 1), new Vector2(0, 1), new Vector2(0, 1),
+                new Vector2(250, -18), new Vector2(260, 36), TextAnchor.MiddleLeft, FontStyle.Bold);
 
-            if (!_predictOn)
-            {
-                // 예측 OFF — 서버 좌표가 곧 화면입니다.
-                // 그래서 왕복 시간만큼 늦게 움직입니다.
-                _localPlayer.X = serverX;
-                _localPlayer.Y = serverY;
-                DrawLocalPlayer();
-                return;
-            }
+            _waveText = UIBuilder.CreateText(root, "WaveText", "대기 중", 28, Color.white,
+                new Vector2(0.5f, 1), new Vector2(0.5f, 1), new Vector2(0.5f, 1),
+                new Vector2(60, -16), new Vector2(520, 40), TextAnchor.MiddleCenter, FontStyle.Bold);
 
-            int beforeX = _localPlayer.X;
-            int beforeY = _localPlayer.Y;
+            _statusText = UIBuilder.CreateText(root, "StatusText", "● 서버 접속 중...", 18, new Color(0.98f, 0.45f, 0.45f),
+                new Vector2(1, 1), new Vector2(1, 1), new Vector2(1, 1),
+                new Vector2(-24, -20), new Vector2(360, 30), TextAnchor.MiddleRight);
 
-            // 2. 서버 좌표에서 출발
-            _localPlayer.X = serverX;
-            _localPlayer.Y = serverY;
+            // 코어 HP 막대 (상단 바 아래 가운데)
+            UIBuilder.CreatePanel(root, "CoreBarBg", new Color(0.05f, 0.06f, 0.14f, 0.9f),
+                new Vector2(0.5f, 1), new Vector2(0.5f, 1), new Vector2(0.5f, 1),
+                new Vector2(0, -78), new Vector2(CORE_BAR_WIDTH + 8, 30));
+            _coreBarFillImage = UIBuilder.CreatePanel(root, "CoreBarFill", GameConfig.ColorCore,
+                new Vector2(0.5f, 1), new Vector2(0.5f, 1), new Vector2(0, 1),
+                new Vector2(-CORE_BAR_WIDTH * 0.5f, -82), new Vector2(CORE_BAR_WIDTH, 22));
+            _coreBarFill = _coreBarFillImage.rectTransform;
+            _coreBarText = UIBuilder.CreateText(root, "CoreBarText", "코어 HP  30 / 30", 18, Color.white,
+                new Vector2(0.5f, 1), new Vector2(0.5f, 1), new Vector2(0.5f, 1),
+                new Vector2(0, -78), new Vector2(CORE_BAR_WIDTH, 30), TextAnchor.MiddleCenter, FontStyle.Bold);
 
-            // 3. 확인 안 된 입력을 순서대로 다시 적용
-            for (int i = 0; i < _pendingInputs.Count; i++)
-                StepGrid(_localPlayer, _pendingInputs[i].Dx, _pendingInputs[i].Dy);
+            // 팀 목록 (오른쪽 위)
+            _teamText = UIBuilder.CreateText(root, "TeamText", "", 18, new Color(0.85f, 0.88f, 0.96f),
+                new Vector2(1, 1), new Vector2(1, 1), new Vector2(1, 1),
+                new Vector2(-24, -80), new Vector2(300, 140), TextAnchor.UpperRight);
 
-            if (_localPlayer.X != beforeX || _localPlayer.Y != beforeY)
-                _corrections++;
+            // 가운데 큰 알림 (웨이브 시작 · 쓰러짐)
+            _bannerText = UIBuilder.CreateText(root, "Banner", "", 40, Color.white,
+                new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
+                new Vector2(0, 190), new Vector2(1000, 60), TextAnchor.MiddleCenter, FontStyle.Bold);
 
-            DrawLocalPlayer();
-        }
+            // 예측 상태 · 조작 안내 · 채팅
+            _predictText = UIBuilder.CreateText(root, "PredictText", "예측 ON", 16, new Color(0.55f, 0.85f, 0.98f),
+                new Vector2(1, 0), new Vector2(1, 0), new Vector2(1, 0),
+                new Vector2(-24, 58), new Vector2(520, 26), TextAnchor.MiddleRight);
 
-        // ─────────────────────────────────────────
-        // 아이템 획득 판정
-        //
-        // [2주차] 클라이언트가 판정했습니다.
-        // [6주차] 서버로 옮겼습니다. 여기에는 이제 아무것도 없습니다.
-        //
-        //   클라이언트가 "먹었다" 고 주장하면 서버가 믿을 수밖에 없고,
-        //   그러면 맵 반대편 아이템도 먹을 수 있게 됩니다.
-        //   판정은 상태를 가진 쪽이 해야 합니다.
-        //
-        //   → GameLoop.CheckPickupsAsync() 를 보세요
-        // ─────────────────────────────────────────
+            UIBuilder.CreateText(root, "HelpText",
+                "WASD 이동 · 방향키/스페이스/마우스 사격 · 쓰러진 동료 옆에 3초 = 부활 · 1~3 빠른 채팅 · P 예측 · R 재접속 · ESC 종료",
+                17, new Color(0.55f, 0.60f, 0.75f),
+                new Vector2(0.5f, 0), new Vector2(0.5f, 0), new Vector2(0.5f, 0),
+                new Vector2(0, 18), new Vector2(1240, 30), TextAnchor.MiddleCenter);
 
-        // ─────────────────────────────────────────
-        // 아이템 — 6주차부터 서버가 뿌립니다
-        //
-        //   클라이언트는 받아서 그리기만 합니다.
-        //   어디에 생길지, 누가 먹었는지는 전혀 모릅니다.
-        // ─────────────────────────────────────────
-        private void ProcessServerItems()
-        {
-            if (_udp == null || !_udp.IsRunning) return;
+            _chatLogText = UIBuilder.CreateText(root, "ChatLog", "", 17, new Color(0.75f, 0.80f, 0.92f),
+                new Vector2(0, 0), new Vector2(0, 0), new Vector2(0, 0),
+                new Vector2(24, 46), new Vector2(640, 90), TextAnchor.LowerLeft);
 
-            if (!_udp.TryGetLatestItems(out List<RemoteItem> items)) return;
-            if (items == null) return;
+            // 결과 · 대기 패널
+            Image panel = UIBuilder.CreatePanel(root, "ResultPanel", new Color(0.05f, 0.06f, 0.14f, 0.92f),
+                new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
+                Vector2.zero, new Vector2(640, 440));
+            _resultPanel = panel.gameObject;
 
-            HashSet<int> alive = new HashSet<int>();
+            _resultText = UIBuilder.CreateText(_resultPanel.transform, "ResultText", "", 34, Color.white,
+                new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
+                new Vector2(0, 30), new Vector2(600, 340), TextAnchor.MiddleCenter, FontStyle.Bold);
+            _resultText.supportRichText = true;
 
-            foreach (var it in items)
-            {
-                alive.Add(it.ItemId);
+            _resultHint = UIBuilder.CreateText(_resultPanel.transform, "ResultHint", "", 22, new Color(0.60f, 0.65f, 0.80f),
+                new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
+                new Vector2(0, -185), new Vector2(600, 40), TextAnchor.MiddleCenter);
 
-                if (_itemObjects.ContainsKey(it.ItemId)) continue;
-
-                // 처음 보는 아이템이면 만들어 줍니다
-                // 8주차 : 서버가 종류를 알려줍니다 (0 코인, 1 보석)
-                Vector3 pos = PlayerState.GridToWorld(it.X, it.Y);
-                bool gem = it.Type == (int)ItemType.Gem;
-
-                GameObject go = SpriteFactory.CreateSpriteObject(
-                    $"Item_{it.ItemId}", SpriteFactory.Circle,
-                    gem ? GameConfig.ColorGem : GameConfig.ColorCoin, pos,
-                    gem ? 0.55f : 0.4f, 5, null);
-
-                _itemObjects[it.ItemId] = go;
-            }
-
-            // 서버 목록에서 사라진 아이템은 누가 먹은 것입니다
-            var gone = new List<int>();
-            foreach (var kv in _itemObjects)
-                if (!alive.Contains(kv.Key)) gone.Add(kv.Key);
-
-            foreach (int id in gone)
-            {
-                if (_itemObjects.TryGetValue(id, out GameObject go) && go != null)
-                    Destroy(go);
-
-                _itemObjects.Remove(id);
-            }
-        }
-
-        private void ClearItems()
-        {
-            foreach (var kv in _itemObjects)
-            {
-                if (kv.Value != null) Destroy(kv.Value);
-            }
-            _itemObjects.Clear();
-        }
-
-        // ─────────────────────────────────────────
-        // 타이머
-        // ─────────────────────────────────────────
-        /// <summary>
-        /// 남은 시간 표시
-        ///
-        /// ★ 8주차 : 이 숫자는 "보여주기용" 입니다
-        ///   0 이 되어도 클라이언트가 판을 끝내지 않습니다.
-        ///   서버가 ROUND_END 를 보내야 끝납니다.
-        /// </summary>
-        private void UpdateTimer()
-        {
-            _remainTime -= Time.deltaTime;
-            if (_remainTime < 0f) _remainTime = 0f;
-
-            UpdateUI();
-        }
-
-        /// <summary>
-        /// 판 끝 — 서버가 보낸 순위를 보여줍니다
-        ///
-        /// ★ 7주차까지 여기 이런 주석이 있었습니다
-        ///
-        ///     // 나중에 여기서 서버에 결과를 전송합니다
-        ///     // 예) NetworkClient.SendGameResult(_localPlayer.Score);
-        ///
-        ///   클라이언트가 "내 점수는 99점" 이라고 보내면 서버는 믿을 수밖에 없습니다.
-        ///   6주차에 위치를 서버로 가져온 것과 같은 이유로, 이 주석은 지웠습니다.
-        ///   점수는 서버가 세고, 저장도 서버가 합니다. 클라이언트는 보여주기만 합니다.
-        /// </summary>
-        private void EndGame(int roundNo, string board)
-        {
-            _isPlaying  = false;
-            _remainTime = 0f;
-            UpdateUI();
-
-            var sb = new System.Text.StringBuilder();
-            sb.Append($"{roundNo}판 결과\n\n");
-
-            int shown = 0;
-            if (!string.IsNullOrEmpty(board))
-            {
-                foreach (string row in board.Split('|'))
-                {
-                    string[] f = row.Split(',');
-                    if (f.Length < 3) continue;
-
-                    bool me = _localPlayer != null && f[1] == _nickname;
-                    sb.Append(me ? $"{f[0]}위  {f[1]}  {f[2]}점   ← 나\n" : $"{f[0]}위  {f[1]}  {f[2]}점\n");
-
-                    if (++shown >= 6) break;
-                }
-            }
-
-            if (shown == 0) sb.Append("참가자 없음\n");
-
-            _resultText.text = sb.ToString();
-            if (_resultHint != null)
-                _resultHint.text = $"다음 판까지 {Mathf.CeilToInt(_nextRoundIn)}초";
-            _resultPanel.SetActive(true);
-
-            AddChat($"── {roundNo}판 끝 ──");
-        }
-
-        /// <summary>판 시작 전 대기 화면</summary>
-        private void ShowWaiting(string message)
-        {
-            if (_resultPanel == null) return;
-            _resultText.text = message;
-            if (_resultHint != null) _resultHint.text = "";
-            _resultPanel.SetActive(true);
-        }
-
-        /// <summary>
-        /// 서버가 보낸 점수판을 반영합니다
-        ///
-        /// 형식 : "1,홍길동,5|3,철수,2"
-        /// </summary>
-        private void ApplyScoreBoard()
-        {
-            if (string.IsNullOrEmpty(_scoreBoard)) return;
-
-            foreach (string row in _scoreBoard.Split('|'))
-            {
-                string[] f = row.Split(',');
-                if (f.Length < 3) continue;
-
-                if (!int.TryParse(f[0], out int id)) continue;
-                if (!int.TryParse(f[2], out int score)) continue;
-
-                if (id == _myPlayerId && _localPlayer != null)
-                    _localPlayer.Score = score;
-            }
-
-            UpdateUI();
-        }
-
-        // ─────────────────────────────────────────
-        // UI 갱신
-        // ─────────────────────────────────────────
-        private void UpdateUI()
-        {
-            if (_scoreText != null)
-                _scoreText.text = $"점수  {_localPlayer.Score}";
-
-            if (_timeText != null)
-            {
-                int sec = Mathf.CeilToInt(_remainTime);
-                _timeText.text = sec.ToString();
-
-                // 10초 이하면 빨갛게
-                _timeText.color = sec <= 10
-                    ? new Color(0.98f, 0.38f, 0.40f)
-                    : Color.white;
-            }
+            _resultPanel.SetActive(false);
         }
     }
 }
