@@ -36,7 +36,6 @@ namespace BattleArenaServer
         public long NextStepTick;
     }
 
-    /// <summary>적 종류별 수치</summary>
     /// <summary>
     /// 바닥에 떨어진 파워업 하나
     ///
@@ -63,6 +62,23 @@ namespace BattleArenaServer
         public static readonly string[] Name = { "멀티샷", "보호막", "회복" };
     }
 
+    /// <summary>
+    /// 이번 판 명단 한 줄 — 한 사람의 마지막 상태 (GameLoop 가 매 틱 적어 둠)
+    ///
+    ///   나갔다 다시 들어오면 이 값으로 되돌리고, 게임이 끝나면 나간 사람도 이 값으로 저장합니다.
+    /// </summary>
+    public class RoundStat
+    {
+        public string Key = "";      // "db:12" (DB 계정) · "nick:이름" (DB 없이 실행할 때)
+        public int    DbPlayerId;
+        public string Nickname = "";
+        public int    X, Y, Hp, Score, Kills, Revives, Downs, HeldItem, Shield;
+        public long   MultiLeft;     // 남은 멀티샷 틱
+        public bool   Downed;
+        public bool   Left;          // 지금 접속해 있지 않음
+    }
+
+    /// <summary>적 종류별 수치</summary>
     public static class EnemyKind
     {
         public const int SLIME  = 0;   // 보통
@@ -98,8 +114,8 @@ namespace BattleArenaServer
     ///
     ///  ★ 판정은 전부 여기서 합니다 (서버 권위)
     ///
-    ///    클라이언트가 보내는 것   MOVE 방향 · FIRE 방향   — 그게 전부
-    ///    서버가 정하는 것         위치 · 총알 · 명중 · 처치 · 점수 · 체력 · 쓰러짐 · 부활 · 승패
+    ///    클라이언트가 보내는 것   MOVE 방향 · FIRE 방향 · USE (파워업 나에게/팀에게)   — 그게 전부
+    ///    서버가 정하는 것         위치 · 총알 · 명중 · 처치 · 점수 · 체력 · 쓰러짐 · 부활 · 파워업 줍기 · 승패
     ///
     ///  ★ 한 틱(33ms)에 하는 일
     ///
@@ -111,8 +127,10 @@ namespace BattleArenaServer
     ///    6. StepEnemies     적이 코어 쪽으로 한 칸 → 명중 판정 → 코어 공격
     ///    7. CheckContacts   적과 같은 칸이면 피격 → HP 0 이면 쓰러짐
     ///    8. UpdateRevives   쓰러진 동료 옆에 서 있으면 부활 게이지
-    ///    9. CheckEnd        승패
-    ///   10. BroadcastAsync  STATE · GAME · ENEMIES · BULLETS (UDP)
+    ///    9. SyncRoster      이번 판 명단에 각자 상태 적기 (나간 사람 표시)
+    ///   10. CheckEnd        승패
+    ///   11. BroadcastAsync  STATE · GAME · ENEMIES · BULLETS · ITEMS (UDP)
+    ///   (파워업 줍기 UpdateItems 는 걸음 바로 뒤에)
     /// ═══════════════════════════════════════════════
     /// </summary>
     public class GameLoop
@@ -170,7 +188,13 @@ namespace BattleArenaServer
         private const int SHIELD_MAX       = 3;    // 보호막은 3번까지만 쌓임
         private const int HEAL_SELF        = 2;    // 회복   : 나 +2 · 팀 +1씩
         private const int HEAL_TEAM        = 1;
-        private const int SHARE_BONUS      = 5;    // 팀에게 나눠 주면 나 말고 받은 사람 1명당 +5
+        private const int SHARE_BONUS      = 5;    // 팀에게 나눠 주면 나 말고 "실제로 효과를 받은" 사람 1명당 +5
+
+        /// <summary>
+        /// 한 번에 들어올 수 있는 사람 — 코어 옆 시작 자리(SpawnSlots) 8칸만큼. 9번째 로그인은 거부합니다
+        ///   설계는 2~4인 협동이지만, 4명이 하는 중에도 봇 · 치트 점검을 같이 붙일 수 있게 자리 수까지 받습니다.
+        /// </summary>
+        public const int MAX_PLAYERS       = 8;
 
         /// <summary>--nodefense : 입력 버퍼 상한 · 걸음 쿨타임 · 사격 쿨타임을 끔 (치트 시연용)</summary>
         public static bool DefenseOff = false;
@@ -207,6 +231,12 @@ namespace BattleArenaServer
         private DateTime _gameStartedAt;
         private List<RoundEvent> _events = new List<RoundEvent>();
         private bool     _scoreDirty;
+
+        // ── 이번 판 명단 ──
+        //   한 번이라도 들어온 사람의 마지막 상태를 매 틱 적어 둡니다.
+        //   ① 나갔다가(R 재접속) 다시 들어오면 그 상태로 돌아옵니다 → 쓰러진 채 재접속해도 부활하지 않음
+        //   ② 중간에 나간 사람 · 모두 나간 판도 결과를 저장합니다
+        private readonly Dictionary<string, RoundStat> _roster = new Dictionary<string, RoundStat>();
 
         // ── 통계 (2초마다 콘솔에 찍힘) ──
         private long _tick;
@@ -295,6 +325,7 @@ namespace BattleArenaServer
 
                         CheckContacts(players);
                         UpdateRevives(players);
+                        SyncRoster(players);               // 이번 판 명단에 각자 상태 적기 · 나간 사람 표시
                         CheckEnd(players);
                     }
 
@@ -509,23 +540,29 @@ namespace BattleArenaServer
                     if (p.InGame && !p.Downed && p.UdpEndPoint != null) targets.Add(p);
             }
 
+            int others = 0;     // 나 말고 실제로 효과를 받은 사람 (체력이 가득 · 보호막이 3 이면 안 셈)
             foreach (var t in targets)
             {
+                bool changed = true;
                 switch (kind)
                 {
                     case ItemKind.MULTISHOT:
                         t.MultiUntilTick = Math.Max(t.MultiUntilTick, _tick) + (team ? MULTI_TEAM_TICKS : MULTI_SELF_TICKS);
                         break;
                     case ItemKind.SHIELD:
-                        t.Shield = Math.Min(SHIELD_MAX, t.Shield + (team ? SHIELD_TEAM : SHIELD_SELF));
+                        int shield = Math.Min(SHIELD_MAX, t.Shield + (team ? SHIELD_TEAM : SHIELD_SELF));
+                        changed  = shield != t.Shield;
+                        t.Shield = shield;
                         break;
                     case ItemKind.HEAL:
-                        t.Hp = Math.Min(PLAYER_MAX_HP, t.Hp + (team ? HEAL_TEAM : HEAL_SELF));
+                        int hp  = Math.Min(PLAYER_MAX_HP, t.Hp + (team ? HEAL_TEAM : HEAL_SELF));
+                        changed = hp != t.Hp;
+                        t.Hp    = hp;
                         break;
                 }
+                if (team && changed && t != s) others++;
             }
 
-            int others = team ? targets.Count - 1 : 0;
             if (others > 0)
             {
                 s.Score += SHARE_BONUS * others;   // 나눠 준 사람에게 작은 보상
@@ -598,6 +635,7 @@ namespace BattleArenaServer
             _enemies.Clear();
             _bullets.Clear();
             _items.Clear();
+            _roster.Clear();                       // 새 판 = 새 명단
 
             for (int i = 0; i < players.Count; i++)
                 PlaceForGame(players[i], i);
@@ -680,11 +718,42 @@ namespace BattleArenaServer
                 if (!IsPlayerAt(x, y, s)) { slot = inGame + i; break; }
             }
 
-            if (Active)
+            // 이번 판 명단에 있는데 지금 그 자리를 쓰는 사람이 없으면 = 나갔다 다시 들어온 사람
+            //   ★ Left 표시만 보면 안 됩니다. 한 틱(33ms) 안에 끊고 다시 들어오면 SyncRoster 가 아직 "나감" 을 못 적었습니다.
+            //     같은 계정의 예전 접속은 로그인 전에 이미 빠지므로(ReleaseAccount) "지금 쓰는 사람 없음" 으로 판단합니다.
+            string key = RosterKey(s);
+            bool returning = Active
+                && _roster.ContainsKey(key)
+                && !GameServer.Instance.GetSessions().Exists(p => p != s && p.InGame && p.UdpEndPoint != null && RosterKey(p) == key);
+
+            if (returning)
+            {
+                RoundStat back = _roster[key];
+                // 이번 판에 있다가 나갔던 사람 (R 재접속 등) — 나가기 전 상태 그대로 돌려놓습니다
+                //   쓰러진 채 나갔으면 쓰러진 채로 돌아옵니다. 재접속으로 부활하거나 무적을 얻을 수 없습니다.
+                PlaceForGame(s, slot);
+                if (!IsPlayerAt(back.X, back.Y, s)) (s.X, s.Y) = (back.X, back.Y);
+                s.Hp              = back.Hp;
+                s.Downed          = back.Downed;
+                s.Score           = back.Score;
+                s.Kills           = back.Kills;
+                s.Revives         = back.Revives;
+                s.Downs           = back.Downs;
+                s.HeldItem        = back.HeldItem;
+                s.Shield          = back.Shield;
+                s.MultiUntilTick  = back.MultiLeft > 0 ? _tick + back.MultiLeft : 0;
+                s.InvulnUntilTick = _tick;            // 시작할 때 주는 2초 무적은 주지 않음
+                back.Left = false;
+
+                AddEvent("rejoin", s.Nickname, x: s.X, y: s.Y);
+                Console.WriteLine($"[게임] {s.Nickname} 다시 들어옴 — 나가기 전 상태로 (HP {s.Hp}{(s.Downed ? " · 쓰러진 채" : "")} · {s.Score}점)");
+                _scoreDirty = true;
+            }
+            else if (Active)
             {
                 PlaceForGame(s, slot);
                 AddEvent("join", s.Nickname);
-                Console.WriteLine($"[게임] {s.Nickname} 중간 참가 (웨이브 {_wave})");
+                Console.WriteLine(_wave == 0 ? $"[게임] {s.Nickname} 참가 (웨이브 1 시작 전)" : $"[게임] {s.Nickname} 중간 참가 (웨이브 {_wave})");
                 _scoreDirty = true;
             }
             else
@@ -1193,7 +1262,60 @@ namespace BattleArenaServer
         }
 
         // ═══════════════════════════════════════
-        // 9. 승패
+        // 9. 이번 판 명단
+        // ═══════════════════════════════════════
+
+        /// <summary>명단 키 — DB 계정이면 계정 번호, DB 없이 돌 때는 닉네임 (접속 번호는 재접속하면 바뀌므로 쓰지 않음)</summary>
+        private static string RosterKey(ClientSession s)
+            => s.DbPlayerId != 0 ? $"db:{s.DbPlayerId}" : $"nick:{s.Nickname}";
+
+        /// <summary>
+        /// 매 틱 — 게임 중인 사람의 상태를 명단에 적고, 명단에 있는데 사라진 사람은 "나감" 으로 표시합니다
+        ///
+        ///   접속이 끊기는 일은 TCP 쪽 스레드에서 일어나므로 거기서 게임 상태를 건드리지 않고,
+        ///   틱 스레드가 "지난 틱에 있던 사람이 이번 틱에 없다" 로 알아챕니다.
+        /// </summary>
+        private void SyncRoster(List<ClientSession> players)
+        {
+            var here = new HashSet<string>();
+            foreach (var s in players)
+            {
+                if (!s.InGame) continue;
+                string key = RosterKey(s);
+                here.Add(key);
+
+                if (!_roster.TryGetValue(key, out RoundStat? r))
+                {
+                    r = new RoundStat { Key = key };
+                    _roster[key] = r;
+                }
+                r.DbPlayerId = s.DbPlayerId;
+                r.Nickname   = s.Nickname;
+                r.X          = s.X;
+                r.Y          = s.Y;
+                r.Hp         = s.Hp;
+                r.Downed     = s.Downed;
+                r.Score      = s.Score;
+                r.Kills      = s.Kills;
+                r.Revives    = s.Revives;
+                r.Downs      = s.Downs;
+                r.HeldItem   = s.HeldItem;
+                r.Shield     = s.Shield;
+                r.MultiLeft  = Math.Max(0, s.MultiUntilTick - _tick);
+                r.Left       = false;
+            }
+
+            foreach (RoundStat r in _roster.Values)
+            {
+                if (r.Left || here.Contains(r.Key)) continue;
+                r.Left = true;
+                AddEvent("leave", r.Nickname, x: r.X, y: r.Y);
+                Console.WriteLine($"[게임] {r.Nickname} 나감 — 기록은 남겨 둡니다 (이번 판에 다시 들어오면 이어서)");
+            }
+        }
+
+        // ═══════════════════════════════════════
+        // 10. 승패
         // ═══════════════════════════════════════
         private void CheckEnd(List<ClientSession> players)
         {
@@ -1219,26 +1341,60 @@ namespace BattleArenaServer
             List<ClientSession> inGame = GameServer.Instance.GetSessions().FindAll(p => p.InGame && p.UdpEndPoint != null);
 
             if (win)
-                foreach (var p in inGame) p.Score += WIN_BONUS;
+                foreach (var p in inGame) p.Score += WIN_BONUS;      // 승리 보너스는 끝까지 남은 사람만
 
-            inGame.Sort((a, b) =>
+            // 순위표 = 끝까지 남은 사람 + 이번 판에 있다가 나간 사람 (명단)
+            var rows = new List<RoundStat>();
+            var here = new HashSet<string>();
+            foreach (var p in inGame)
+            {
+                string key = RosterKey(p);
+                here.Add(key);
+                rows.Add(new RoundStat
+                {
+                    Key = key, DbPlayerId = p.DbPlayerId, Nickname = p.Nickname,
+                    Score = p.Score, Kills = p.Kills, Revives = p.Revives, Downs = p.Downs,
+                });
+            }
+            foreach (RoundStat r in _roster.Values)
+            {
+                if (here.Contains(r.Key)) continue;
+                if (!r.Left)
+                {
+                    r.Left = true;                                // 마지막 틱에 나간 사람
+                    AddEvent("leave", r.Nickname, x: r.X, y: r.Y);
+                }
+                rows.Add(r);
+            }
+
+            rows.Sort((a, b) =>
                 b.Score != a.Score ? b.Score.CompareTo(a.Score) :
                 b.Kills != a.Kills ? b.Kills.CompareTo(a.Kills) :
-                a.PlayerId.CompareTo(b.PlayerId));
+                a.Left  != b.Left  ? a.Left.CompareTo(b.Left) :
+                string.CompareOrdinal(a.Nickname, b.Nickname));
+
+            int leftCount = rows.FindAll(r => r.Left).Count;
 
             var board = new StringBuilder();
-            for (int i = 0; i < inGame.Count; i++)
+            for (int i = 0; i < rows.Count; i++)
             {
                 if (board.Length > 0) board.Append('|');
-                board.Append($"{i + 1},{inGame[i].Nickname},{inGame[i].Score},{inGame[i].Kills},{inGame[i].Revives}");
+                string name = rows[i].Left ? rows[i].Nickname + "(나감)" : rows[i].Nickname;
+                board.Append($"{i + 1},{name},{rows[i].Score},{rows[i].Kills},{rows[i].Revives}");
             }
 
             string result = win ? "WIN" : "LOSE";
             AddEvent(win ? "win" : "lose", "", wave: _wave, coreHp: _coreHp);
 
+            // 버틴 시간 (설계의 S2C_GAME_RESULT "생존 시간") — DB 에는 matches.started_at · ended_at 으로 남습니다
+            DateTime endedAt = DateTime.Now;
+            TimeSpan played  = endedAt - _gameStartedAt;
+            string playedText = $"{(int)played.TotalMinutes}분 {played.Seconds}초";
+
             Console.ForegroundColor = win ? ConsoleColor.Green : ConsoleColor.Yellow;
-            Console.WriteLine($"[게임] {_roundNo}번째 게임 {(win ? "승리" : "패배")} — {reason} · 웨이브 {_wave}/{WaveCount} · 코어 HP {_coreHp} · {inGame.Count}명" +
-                              (inGame.Count > 0 ? $" · 1위 {inGame[0].Nickname} {inGame[0].Score}점" : ""));
+            Console.WriteLine($"[게임] {_roundNo}번째 게임 {(win ? "승리" : "패배")} — {reason} · 웨이브 {_wave}/{WaveCount} · 코어 HP {_coreHp} · {playedText} · {rows.Count}명" +
+                              (leftCount > 0 ? $" (중간에 나간 {leftCount}명 포함)" : "") +
+                              (rows.Count > 0 ? $" · 1위 {rows[0].Nickname} {rows[0].Score}점" : ""));
             Console.ResetColor();
 
             GameServer.Instance.Broadcast(new RoundEndPacket
@@ -1249,37 +1405,38 @@ namespace BattleArenaServer
                 Result    = result,
                 Wave      = _wave,
                 WaveCount = WaveCount,
-                Reason    = reason,
+                Reason    = $"{reason} · {playedText}",
             });
 
             var record = new MatchRecord
             {
                 RoundNo     = _roundNo,
                 StartedAt   = _gameStartedAt,
-                EndedAt     = DateTime.Now,
+                EndedAt     = endedAt,
                 Result      = result,
                 WaveReached = _wave,
                 CoreHp      = _coreHp,
-                PlayerCount = inGame.Count,
+                PlayerCount = rows.Count,
                 Events      = _events,
             };
 
             var seen = new HashSet<int>();
-            for (int i = 0; i < inGame.Count; i++)
+            for (int i = 0; i < rows.Count; i++)
             {
-                ClientSession s = inGame[i];
-                if (s.DbPlayerId == 0) continue;           // 손님은 저장하지 않음
-                if (!seen.Add(s.DbPlayerId)) continue;
+                RoundStat r = rows[i];
+                if (r.DbPlayerId == 0) continue;           // 손님은 저장하지 않음
+                if (!seen.Add(r.DbPlayerId)) continue;
 
                 record.Entries.Add(new MatchEntry
                 {
-                    PlayerId = s.DbPlayerId,
-                    Nickname = s.Nickname,
-                    Score    = s.Score,
+                    PlayerId = r.DbPlayerId,
+                    Nickname = r.Nickname,
+                    Score    = r.Score,
                     Ranking  = i + 1,
-                    Kills    = s.Kills,
-                    Revives  = s.Revives,
-                    Downs    = s.Downs,
+                    Kills    = r.Kills,
+                    Revives  = r.Revives,
+                    Downs    = r.Downs,
+                    Left     = r.Left,
                 });
             }
 

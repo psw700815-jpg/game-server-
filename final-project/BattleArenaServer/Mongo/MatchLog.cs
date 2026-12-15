@@ -60,7 +60,7 @@ namespace BattleArenaServer
             Players     = m.Entries.Select(e => new LogPlayer
             {
                 DbId = e.PlayerId, Nickname = e.Nickname, Score = e.Score, Ranking = e.Ranking,
-                Kills = e.Kills, Revives = e.Revives, Downs = e.Downs,
+                Kills = e.Kills, Revives = e.Revives, Downs = e.Downs, Left = e.Left,
             }).ToList(),
             Events      = m.Events.Select(e => new LogEvent
             {
@@ -81,6 +81,7 @@ namespace BattleArenaServer
         [BsonElement("kills")]    public int    Kills    { get; set; }
         [BsonElement("revives")]  public int    Revives  { get; set; }
         [BsonElement("downs")]    public int    Downs    { get; set; }
+        [BsonElement("left"), BsonIgnoreIfDefault] public bool Left { get; set; }   // 끝나기 전에 나간 사람만 true 로 남김
     }
 
     [BsonIgnoreExtraElements]

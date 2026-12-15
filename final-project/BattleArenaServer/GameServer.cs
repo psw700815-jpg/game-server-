@@ -168,6 +168,7 @@ namespace BattleArenaServer
             {
                 await Task.Delay(2000);
                 if (_gameLoop == null) continue;
+                if (_sessions.Count == 0 && _gameLoop.CurrentPhase == Phase.Waiting) continue;   // 아무도 없으면 조용히
 
                 Console.WriteLine(
                     (GameLoop.DefenseOff ? "[방어OFF] " : "") +
@@ -245,10 +246,7 @@ namespace BattleArenaServer
                             Console.WriteLine($"  접속번호 {s.PlayerId,3} · DB id {s.DbPlayerId,4} · {s.Nickname} · ({s.X},{s.Y}) · HP {s.Hp}{(s.Downed ? " 쓰러짐" : "")} · {s.Score}점 · 처치 {s.Kills}{(s.HeldItem >= 0 ? " · 보유 " + ItemKind.Name[s.HeldItem] : "")}{(s.Shield > 0 ? $" · 보호막 {s.Shield}" : "")}");
                         break;
 
-                    case "":
-                        break;
-
-                    default:
+                    default:   // 빈 줄(Enter) · 모르는 명령 → 명령 목록
                         Console.WriteLine("  명령 : rank (Redis 랭킹) · rankdb (MySQL 랭킹) · rebuild (Redis 다시 채우기) · who (접속자)");
                         Console.WriteLine("         log 닉네임 (최근 판 5개 · MongoDB) · replay 판번호 (판 다시 보기 · MongoDB)");
                         break;
@@ -302,13 +300,15 @@ namespace BattleArenaServer
                         "down"       => $"✖ {e.Who} 쓰러짐 ({e.X},{e.Y})",
                         "revive"     => $"♥ {e.Who} → {e.Target} 부활",
                         "join"       => $"{e.Who} 중간 참가",
+                        "leave"      => $"{e.Who} 나감 ({e.X},{e.Y}) — 기록은 남김",
+                        "rejoin"     => $"{e.Who} 다시 들어옴 — 나가기 전 상태로 ({e.X},{e.Y})",
                         "win"        => "★ 승리",
                         "lose"       => $"패배 (코어 HP {e.CoreHp})",
                         _            => $"{e.Type} {e.Who}",
                     };
                     Console.WriteLine($"  {e.T,5:0.0}s  {what}");
                 }
-                Console.WriteLine("  결과 : " + string.Join(" · ", log.Players.ConvertAll(p => $"{p.Ranking}위 {p.Nickname} {p.Score}점 (처치 {p.Kills} · 부활 {p.Revives} · 쓰러짐 {p.Downs})")));
+                Console.WriteLine("  결과 : " + string.Join(" · ", log.Players.ConvertAll(p => $"{p.Ranking}위 {p.Nickname}{(p.Left ? "(나감)" : "")} {p.Score}점 (처치 {p.Kills} · 부활 {p.Revives} · 쓰러짐 {p.Downs})")));
             }
             catch (NotImplementedException ex) { Console.WriteLine($"  {ex.Message} 가 비어 있습니다."); }
             catch (Exception ex) { Console.WriteLine($"  읽지 못했습니다 : {ex.GetType().Name}"); }
@@ -448,6 +448,7 @@ namespace BattleArenaServer
             foreach (var pair in _sessions)
             {
                 if (pair.Key == exceptPlayerId) continue;
+                if (!pair.Value.LoggedIn) continue;      // 로그인 전 접속에는 채팅 · 알림을 보내지 않음
                 _ = pair.Value.SendAsync(packet);
             }
         }

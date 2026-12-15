@@ -81,7 +81,7 @@ namespace BattleArenaServer
             await using MySqlConnection conn = await Db.OpenAsync();
             await using var cmd = new MySqlCommand(
                 "SELECT nickname, best_score, games_played, best_wave, wins " +
-                "FROM players ORDER BY best_score DESC, id LIMIT @n", conn);
+                "FROM players WHERE games_played > 0 ORDER BY best_score DESC, id LIMIT @n", conn);   // 한 판도 안 한 계정은 빼기 (Redis 쪽과 같게)
             cmd.Parameters.AddWithValue("@n", n);
 
             await using MySqlDataReader reader = await cmd.ExecuteReaderAsync();

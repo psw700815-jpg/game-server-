@@ -92,8 +92,12 @@ namespace BattleArenaServer
         /// <summary>닉네임 최대 길이 — players.nickname VARCHAR(20) 과 같아야 합니다</summary>
         public const int MAX_NICKNAME = 20;
 
+        /// <summary>채팅은 0.3초에 한 번까지 (도배 막기)</summary>
+        private const int CHAT_INTERVAL_MS = 300;
+        private long _lastChatMs = -CHAT_INTERVAL_MS;
+
         private readonly Socket _socket;
-        private bool _isConnected = true;
+        private volatile bool _isConnected = true;
 
         public ClientSession(Socket socket, int playerId)
         {
@@ -165,14 +169,19 @@ namespace BattleArenaServer
         ///
         ///   ',' 와 '|' 는 UDP 메시지의 칸 구분자입니다.
         ///   닉네임에 들어 있으면 STATE 를 받는 모든 클라이언트의 파싱이 깨집니다.
+        ///   '<' '>' 는 Unity 글자 꾸밈 태그(<size=150> 등)라 빼 둡니다 (남의 화면을 덮지 못하게).
         /// </summary>
         public static string CleanNickname(string? raw, int playerId)
         {
-            string nick = (raw ?? "").Trim().Replace(",", "_").Replace("|", "_");
+            string nick = StripTags((raw ?? "").Trim()).Replace(",", "_").Replace("|", "_");
             if (nick.Length == 0)           nick = $"Player{playerId}";
             if (nick.Length > MAX_NICKNAME) nick = nick.Substring(0, MAX_NICKNAME);
             return nick;
         }
+
+        /// <summary>Unity 리치 텍스트 태그(<color=red> 등)를 통째로 지우고, 남은 '<' '>' 도 지웁니다 (닉네임 · 채팅)</summary>
+        private static string StripTags(string text)
+            => System.Text.RegularExpressions.Regex.Replace(text, "<[^<>]*>", "").Replace("<", "").Replace(">", "");
 
         /// <summary>
         /// 로그인 — DB 에서 찾거나 만들고, 순위(Redis) · 지난 게임(MongoDB)을 붙여 인사합니다
@@ -186,6 +195,19 @@ namespace BattleArenaServer
             catch (Exception) { return; }
             if (login == null) return;
 
+            // 자리가 다 찼으면 거부 (코어 옆 시작 자리만큼)
+            if (GameServer.Instance.GetSessions().FindAll(p => p.LoggedIn).Count >= GameLoop.MAX_PLAYERS)
+            {
+                Console.WriteLine($"[로그인] 거부 — 자리가 다 찼습니다 ({GameLoop.MAX_PLAYERS}명)");
+                await SendAsync(new NoticePacket
+                {
+                    Type    = PacketType.PLAYER_OUT,
+                    Message = $"자리가 다 찼습니다 (최대 {GameLoop.MAX_PLAYERS}명). 다음에 다시 접속해 주세요."
+                });
+                Disconnect();
+                return;
+            }
+
             string nick = CleanNickname(login.Nickname, PlayerId);
 
             Nickname = nick;
@@ -198,7 +220,20 @@ namespace BattleArenaServer
                     PlayerRecord player = await PlayerRepository.LoginAsync(nick);
 
                     // 같은 계정이 이미 접속해 있으면 거부 (한 게임에 같은 사람이 두 줄이면 저장이 깨짐)
-                    if (!GameServer.Instance.TryClaimAccount(player.Id, PlayerId))
+                    //   R 재접속은 "예전 접속 끊기" 와 "새 로그인" 이 거의 동시에 옵니다.
+                    //   예전 접속이 계정을 내려놓을 때까지 최대 1초 기다려 보고, 그래도 쥐고 있으면 거부합니다.
+                    bool claimed = GameServer.Instance.TryClaimAccount(player.Id, PlayerId);
+                    for (int i = 0; !claimed && i < 10 && _isConnected; i++)
+                    {
+                        await Task.Delay(100);
+                        claimed = GameServer.Instance.TryClaimAccount(player.Id, PlayerId);
+                    }
+                    if (claimed && !_isConnected)
+                    {
+                        GameServer.Instance.ReleaseAccount(player.Id, PlayerId);   // 기다리는 새 이쪽이 끊겼으면 바로 돌려놓기
+                        return;
+                    }
+                    if (!claimed)
                     {
                         Console.WriteLine($"[로그인] 거부 — {player.Nickname} 은(는) 이미 접속 중");
                         await SendAsync(new NoticePacket
@@ -257,15 +292,24 @@ namespace BattleArenaServer
             }, exceptPlayerId: PlayerId);
         }
 
-        /// <summary>채팅 — 길이만 자르고 그대로 전원에게</summary>
+        /// <summary>
+        /// 채팅 — 로그인한 사람만 · 0.3초에 한 번 · 꾸밈 태그를 지우고 · 길이를 잘라 전원에게
+        /// </summary>
         private void HandleChat(string json)
         {
+            if (!LoggedIn) return;                                       // 로그인 전에는 말할 수 없음
+
+            long now = Environment.TickCount64;
+            if (now - _lastChatMs < CHAT_INTERVAL_MS) return;            // 도배 막기
+            _lastChatMs = now;
+
             ChatPacket? chat;
             try { chat = JsonConvert.DeserializeObject<ChatPacket>(json); }
             catch (Exception) { return; }
             if (chat == null || string.IsNullOrWhiteSpace(chat.Message)) return;
 
-            string msg = chat.Message.Trim();
+            string msg = StripTags(chat.Message).Trim();
+            if (msg.Length == 0) return;
             if (msg.Length > 100) msg = msg.Substring(0, 100);
 
             GameServer.Instance.Broadcast(new ChatEchoPacket { Nickname = Nickname, Message = msg });
@@ -357,11 +401,15 @@ namespace BattleArenaServer
             if (DbPlayerId != 0)
                 GameServer.Instance.ReleaseAccount(DbPlayerId, PlayerId);
 
-            GameServer.Instance.Broadcast(new NoticePacket
+            // 로그인까지 마친 사람만 "나갔습니다" (같은 계정 · 자리 없음으로 거부된 접속은 알리지 않음)
+            if (LoggedIn)
             {
-                Type    = PacketType.PLAYER_OUT,
-                Message = $"{Nickname}님이 나갔습니다."
-            });
+                GameServer.Instance.Broadcast(new NoticePacket
+                {
+                    Type    = PacketType.PLAYER_OUT,
+                    Message = $"{Nickname}님이 나갔습니다."
+                });
+            }
         }
     }
 }

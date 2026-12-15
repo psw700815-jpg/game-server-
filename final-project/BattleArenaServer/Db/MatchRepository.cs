@@ -15,6 +15,7 @@ namespace BattleArenaServer
         public int    Kills    { get; set; }
         public int    Revives  { get; set; }
         public int    Downs    { get; set; }
+        public bool   Left     { get; set; }   // 끝나기 전에 나감 → 기록은 남기고 승리(wins)는 세지 않음
     }
 
     /// <summary>게임 하나 (matches 한 줄 + match_results 여러 줄)</summary>
@@ -124,7 +125,7 @@ namespace BattleArenaServer
                     updatePlayer.Parameters.AddWithValue("@s",   e.Score);
                     updatePlayer.Parameters.AddWithValue("@w",   match.WaveReached);
                     updatePlayer.Parameters.AddWithValue("@k",   e.Kills);
-                    updatePlayer.Parameters.AddWithValue("@win", win);
+                    updatePlayer.Parameters.AddWithValue("@win", e.Left ? 0 : win);   // 중간에 나간 사람은 승리로 세지 않음
                     updatePlayer.Parameters.AddWithValue("@p",   e.PlayerId);
                     await updatePlayer.ExecuteNonQueryAsync();
                 }

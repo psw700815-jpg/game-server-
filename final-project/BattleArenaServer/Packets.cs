@@ -37,12 +37,14 @@ namespace BattleArenaServer
     ///   클라 → 서버
     ///     MOVE|플레이어ID|시퀀스|dx|dy          이동 방향 (-1, 0, 1)
     ///     FIRE|플레이어ID|시퀀스|dx|dy          조준 방향 (-1, 0, 1 · 8방향)
+    ///     USE|플레이어ID|시퀀스|mode|0          들고 있는 파워업 쓰기 (mode 0 = 나에게 · 1 = 팀에게)
     ///
     ///   서버 → 클라 (매 틱)
-    ///     STATE|ackSeq|id,닉,x,y,hp,쓰러짐,부활%,점수|...
+    ///     STATE|ackSeq|id,닉,x,y,hp,쓰러짐,부활%,점수,보유파워업,보호막,멀티샷남은초|...
     ///     GAME|단계|웨이브|총웨이브|코어HP|코어최대|남은적|남은초
     ///     ENEMIES|id,x,y,종류,hp|...
     ///     BULLETS|id,x,y,쏜사람id|...
+    ///     ITEMS|id,x,y,종류|...                 바닥에 떨어진 파워업
     /// </summary>
     public static class UdpPacket
     {
@@ -152,7 +154,7 @@ namespace BattleArenaServer
     /// <summary>
     /// 게임 안 사건
     ///
-    ///   Kind  "kill" · "down" · "revive" · "core"
+    ///   Kind  "kill" · "combo" · "pickup" · "use_self" · "use_team" · "down" · "revive" · "core"
     /// </summary>
     public class EventPacket
     {

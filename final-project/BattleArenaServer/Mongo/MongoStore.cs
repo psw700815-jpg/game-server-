@@ -73,11 +73,9 @@ namespace BattleArenaServer
 
                 _db = db;
 
-#pragma warning disable CS0162   // TODO 1 을 채우면 여기까지 옵니다
-                // ── 인덱스 만들기 (완성본) ──
+                // ── 인덱스 만들기 ──
                 await EnsureIndexesAsync();
                 return true;
-#pragma warning restore CS0162
             }
             catch (NotImplementedException)
             {

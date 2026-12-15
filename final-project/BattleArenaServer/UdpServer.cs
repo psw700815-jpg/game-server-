@@ -34,8 +34,8 @@ namespace BattleArenaServer
     /// <summary>
     /// UDP 입출력 담당 (포트 7778)
     ///
-    ///   받기   MOVE · FIRE 를 파싱해서 Inputs 큐에 넣기만 합니다
-    ///   보내기 GameLoop 가 만든 STATE · GAME · ENEMIES · BULLETS 를 보냅니다
+    ///   받기   MOVE · FIRE · USE 를 파싱해서 Inputs 큐에 넣기만 합니다
+    ///   보내기 GameLoop 가 만든 STATE · GAME · ENEMIES · BULLETS · ITEMS 를 보냅니다
     ///
     /// 받는 쪽(UdpServer)과 판정하는 쪽(GameLoop)을 떼어 놓은 구조는 6주차 그대로입니다.
     /// </summary>

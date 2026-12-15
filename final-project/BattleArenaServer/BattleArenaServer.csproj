@@ -10,7 +10,7 @@
   <ItemGroup>
     <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
     <!-- 8주차 추가 : MySQL 접속 라이브러리 -->
-    <PackageReference Include="MySqlConnector" Version="2.4.0" />
+    <PackageReference Include="MySqlConnector" Version="2.6.2" />
     <!-- 9주차 추가 : Redis 접속 라이브러리 (MSOpenTech Redis 3.0 · 최신 Redis 모두 붙습니다) -->
     <PackageReference Include="StackExchange.Redis" Version="2.13.23" />
     <!-- 10주차 추가 : MongoDB 공식 C# 드라이버 -->

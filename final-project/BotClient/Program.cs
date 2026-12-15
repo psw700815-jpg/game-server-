@@ -14,7 +14,7 @@ namespace BotClient
     ///    dotnet run                     봇 2명이 접속해서 같이 싸웁니다
     ///    dotnet run -- --bots 1         봇 1명 (Unity 클라 1개 + 봇 1명으로 2인 협동)
     ///    dotnet run -- --games 1        게임 1판이 끝나면 종료
-    ///    dotnet run -- --cheat          치트 점검 6가지 (서버 권위 확인)
+    ///    dotnet run -- --cheat          치트 점검 7가지 (서버 권위 확인)
     ///    dotnet run -- --kamikaze       시험용 : 마지막 봇이 적에게 부딪혀 쓰러짐 → 다른 봇이 부활
     ///    dotnet run -- --ip 192.168.0.5 다른 PC 의 서버에 접속
     ///

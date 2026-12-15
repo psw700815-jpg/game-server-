@@ -19,7 +19,7 @@ namespace BattleArena
     ///
     ///  ★ 클라이언트는 "보여 주기" 만 합니다
     ///     적 위치 · 총알 · 맞았는지 · HP · 부활 · 점수 · 승패 — 전부 서버가 정합니다.
-    ///     클라가 보내는 것은 MOVE(방향) · FIRE(방향) · CHAT 뿐입니다.
+    ///     클라가 보내는 것은 MOVE(방향) · FIRE(방향) · USE(파워업 나에게/팀에게) · CHAT 뿐입니다.
     /// ═══════════════════════════════════════════════
     /// </summary>
     public class GameManager : MonoBehaviour
@@ -1085,12 +1085,17 @@ namespace BattleArena
             go.transform.position = pos;
             TextMesh tm = go.AddComponent<TextMesh>();
             tm.text = "";
+            tm.font = UIBuilder.DefaultFont;          // UI 글자와 같은 내장 글꼴 (Unity 6 : LegacyRuntime.ttf)
             tm.fontSize = 48;
             tm.characterSize = size;
             tm.anchor = TextAnchor.MiddleCenter;
             tm.color = color;
             MeshRenderer mr = go.GetComponent<MeshRenderer>();
-            if (mr != null) mr.sortingOrder = 20;
+            if (mr != null)
+            {
+                if (tm.font != null) mr.material = tm.font.material;   // 글꼴의 글자 그림을 쓰는 재질 (없으면 글자가 안 보임)
+                mr.sortingOrder = 20;
+            }
             return tm;
         }
 
