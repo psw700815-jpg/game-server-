@@ -1,0 +1,15 @@
+# ── 기말 프로젝트 ──────────────────────────────────────────
+# 비밀번호가 든 파일은 GitHub 에 올리지 않고 제출 압축 파일에만 넣습니다.
+dbsettings.json
+sql/account.sql
+
+# 빌드 결과
+bin/
+obj/
+
+# Unity 클라이언트는 .meta 를 같이 올려야 에셋 연결(GUID)이 유지됩니다.
+# (저장소 루트 .gitignore 의 *.meta 규칙을 이 폴더에서만 되돌림)
+!*.meta
+
+# Unity 패키지 목록은 올립니다 (저장소 루트의 NuGet packages 규칙 되돌림)
+!BattleArenaClient/Packages/manifest.json
