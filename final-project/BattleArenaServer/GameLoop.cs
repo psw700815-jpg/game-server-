@@ -1,226 +1,199 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Text;
 using System.Threading.Tasks;
 
 namespace BattleArenaServer
 {
-    /// <summary>맵에 떨어져 있는 아이템 하나</summary>
-    public class Item
+    /// <summary>적 하나 — 위치 · 체력 · 다음 걸음 틱은 서버만 압니다</summary>
+    public class Enemy
     {
-        public int Id;
-        public int X;
-        public int Y;
+        public int  Id;
+        public int  X;
+        public int  Y;
+        public int  Kind;            // EnemyKind.SLIME · RUNNER · BRUTE
+        public int  Hp;
+        public long NextStepTick;
+    }
 
-        /// <summary>
-        /// 8주차 추가 : 아이템 종류 — 클라이언트의 enum ItemType 과 같은 번호
-        ///
-        ///   0  코인  1점
-        ///   1  보석  5점
-        /// </summary>
-        public int Type;
+    /// <summary>
+    /// 총알 하나
+    ///
+    ///   클라이언트는 "이 방향으로 쐈다(FIRE)" 만 보냅니다.
+    ///   총알이 어디 있고 무엇에 맞았는지는 서버가 한 칸씩 움직이며 판정합니다.
+    /// </summary>
+    public class Bullet
+    {
+        public int  Id;
+        public int  X;
+        public int  Y;
+        public int  Dx;
+        public int  Dy;
+        public int  OwnerId;         // 쏜 사람의 접속 번호 (처치 점수를 줄 사람)
+        public int  RangeLeft;
+        public long NextStepTick;
+    }
 
-        public int Points => Type == 1 ? 5 : 1;
+    /// <summary>적 종류별 수치</summary>
+    public static class EnemyKind
+    {
+        public const int SLIME  = 0;   // 보통
+        public const int RUNNER = 1;   // 빠르고 약함
+        public const int BRUTE  = 2;   // 느리고 단단함 · 코어에 큰 피해
+
+        public static readonly string[] Code       = { "slime", "runner", "brute" };
+        public static readonly string[] Name       = { "슬라임", "러너", "브루트" };
+        public static readonly int[]    MaxHp      = { 2, 1, 6 };
+        public static readonly int[]    StepTicks  = { 14, 8, 22 };   // 몇 틱마다 한 칸
+        public static readonly int[]    CoreDamage = { 1, 1, 3 };
+        public static readonly int[]    Points     = { 10, 15, 40 };
+    }
+
+    /// <summary>게임 단계 (GAME 메시지의 두 번째 칸)</summary>
+    public enum Phase
+    {
+        Waiting  = 0,   // 아무도 없음
+        Prepare  = 1,   // 다음 웨이브까지 카운트다운
+        Fighting = 2,   // 웨이브 진행 중
+        Result   = 3,   // 게임 끝 · 결과 화면
     }
 
     /// <summary>
     /// ═══════════════════════════════════════════════
-    ///  [6주차 — TICKET-021] 게임 루프
+    ///  게임 루프 — 기말 프로젝트 "코어 디펜스" (협동)
     ///
-    ///  ── 5주차까지 서버가 한 일 ──
-    ///      받은 좌표를 그대로 적고, 그대로 뿌림        (우체국)
+    ///  맵 가운데 2x2 코어를 모두가 함께 지킵니다.
+    ///  가장자리에서 적이 웨이브로 몰려오고, 코어에 닿으면 코어 HP 가 깎입니다.
     ///
-    ///  ── 오늘부터 서버가 하는 일 ──
-    ///      방향만 받아서 좌표를 직접 계산하고,
-    ///      아이템을 뿌리고, 누가 먹었는지 판정함        (심판)
+    ///    이기는 조건  마지막 웨이브까지 모두 막기
+    ///    지는 조건    코어 HP 0 · 전원 쓰러짐 · 전원 퇴장
     ///
-    ///  ── 그런데 "방향만 받는다" 로는 부족합니다 ──
+    ///  ★ 판정은 전부 여기서 합니다 (서버 권위)
     ///
-    ///      MOVE|3|152|20|0     DX 가 20      → 거리 검사로 막힙니다
+    ///    클라이언트가 보내는 것   MOVE 방향 · FIRE 방향   — 그게 전부
+    ///    서버가 정하는 것         위치 · 총알 · 명중 · 처치 · 점수 · 체력 · 쓰러짐 · 부활 · 승패
     ///
-    ///      MOVE|3|152|1|0      DX 가 1
-    ///      MOVE|3|153|1|0        "
-    ///      MOVE|3|154|1|0      1초에 300번   → 검사를 전부 통과합니다
+    ///  ★ 한 틱(33ms)에 하는 일
     ///
-    ///    두 번째는 규칙을 하나도 안 어겼습니다.
-    ///    거리가 아니라 "횟수" 로 속도를 올린 것이라
-    ///    검사를 아무리 늘려도 막히지 않습니다.
-    ///
-    ///        좌표를 보냄    서버가 위치를 안 가짐   →  순간이동
-    ///        명령을 보냄    서버가 시계를 안 가짐   →  속도핵
-    ///        틱이 꺼내 씀   서버가 둘 다 가짐       →  막힘   ← 오늘 만드는 것
-    ///
-    ///  ── 틱 하나에서 일어나는 일 ──
-    ///
-    ///      1. 받기     쌓인 MOVE 를 검사해서 사람별 줄에 세움
-    ///      2. 걸음     각 줄에서 "딱 하나" 꺼내 좌표를 계산       ★
-    ///      3. 게임     아이템 스폰 · 획득 판정 · 점수
-    ///      4. 알리기   STATE · ITEMS 를 전체에 전송
-    ///
-    ///    핵심은 2번입니다. 몇 개가 쌓여 있든 한 번에 하나만 씁니다.
-    ///    패킷을 1000개 보내도 속도는 그대로입니다.
-    ///
-    ///  ★ 이 루프는 한 번에 하나만 돕니다.
-    ///    그래서 lock 이 하나도 없습니다.
-    ///    "동시에 두 명이 먹으면?" 이라는 문제가 애초에 안 생깁니다.
-    ///
-    ///  ── 덤으로 생기는 것 ──
-    ///
-    ///    꺼낸 입력의 번호를 AckSeq 에 적어 STATE 로 돌려줍니다.
-    ///    "네 152번까지 반영했고 그 결과가 (10,7)이다" 라는 뜻입니다.
-    ///    클라이언트는 이 번호로 자기 예측을 맞춰볼 수 있습니다.
-    ///    → 예제 H · 오늘 후반부
+    ///    1. IntakeInputs    UDP 입력 검증 (주소 · 번호 · 범위 · 쿨타임)
+    ///    2. UpdatePhase     웨이브 준비 → 시작 → 클리어 → 결과
+    ///    3. StepPlayers     걸음 (STEP_TICKS 마다 하나)
+    ///    4. StepBullets     총알 한 칸 → 명중 판정
+    ///    5. SpawnEnemies    가장자리에서 적 등장
+    ///    6. StepEnemies     적이 코어 쪽으로 한 칸 → 명중 판정 → 코어 공격
+    ///    7. CheckContacts   적과 같은 칸이면 피격 → HP 0 이면 쓰러짐
+    ///    8. UpdateRevives   쓰러진 동료 옆에 서 있으면 부활 게이지
+    ///    9. CheckEnd        승패
+    ///   10. BroadcastAsync  STATE · GAME · ENEMIES · BULLETS (UDP)
     /// ═══════════════════════════════════════════════
     /// </summary>
     public class GameLoop
     {
-        // ── 맵 ──
+        // ── 맵 · 틱 ──
         public const int MAP_W = 20;
         public const int MAP_H = 12;
+        public const int TICK_MS = 33;
+        public const int TICKS_PER_SEC = 30;
 
-        /// <summary>틱 간격 (33ms ≒ 초당 30번)</summary>
-        private const int TICK_MS = 33;
+        // ── 코어 (가운데 2x2) — 클라이언트 GameConfig 와 같아야 합니다 ──
+        public const int CORE_X0 = 9;
+        public const int CORE_Y0 = 5;
+        public const int CORE_X1 = 10;
+        public const int CORE_Y1 = 6;
+        public const int CORE_MAX_HP = 30;
 
-        /// <summary>몇 틱마다 아이템을 하나 뿌릴지 (60틱 ≒ 2초)</summary>
-        private const int SPAWN_TICKS = 60;
+        // ── 플레이어 ──
+        public const int  PLAYER_MAX_HP     = 3;
+        private const int HURT_INVULN_TICKS = 30;   // 맞은 뒤 1초 무적
+        public const int  REVIVE_TICKS      = 90;   // 옆에 3초 서 있으면 부활
+        private const int REVIVE_RANGE      = 1;    // 옆 칸 (대각선 포함)
+        private const int REVIVE_HP         = 2;
 
-        /// <summary>맵에 동시에 존재할 수 있는 아이템 수</summary>
-        private const int MAX_ITEMS = 8;
+        // ── 이동 (6주차 그대로) ──
+        private const int MAX_PENDING = 5;          // 입력 버퍼 상한
+        public const int  STEP_TICKS  = 4;          // 4틱(132ms)에 한 걸음 — 클라 MOVE_COOLDOWN 과 같아야 함
 
-        /// <summary>아이템을 주울 수 있는 거리 (0이면 같은 칸만)</summary>
-        private const int PICK_RANGE = 1;
+        // ── 사격 ──
+        public const int  FIRE_TICKS             = 8;    // 8틱(264ms)에 한 발
+        private const int FIRE_GRACE_TICKS       = 2;    // 네트워크 흔들림 허용치
+        private const int BULLET_STEP_TICKS      = 2;    // 2틱에 한 칸 (초당 15칸)
+        private const int BULLET_RANGE           = 12;   // 최대 12칸
+        private const int MAX_BULLETS_PER_PLAYER = 4;    // 한 사람이 동시에 띄울 수 있는 총알
 
-        /// <summary>보석이 나올 확률 (%) — 나머지는 코인</summary>
-        private const int GEM_PERCENT = 20;
+        // ── 웨이브 ──
+        public static int WaveCount = 5;                 // --waves N 으로 바꿀 수 있음
+        private const int FIRST_WAVE_READY_TICKS = 150;  // 게임 시작 후 5초 뒤 1웨이브
+        private const int WAVE_BREAK_TICKS       = 90;   // 웨이브 사이 3초
+        public const int  BREAK_SECONDS          = 8;    // 결과 화면 8초 뒤 다음 게임
 
-        // ═══════════════════════════════════════
-        // 8주차 추가 : 판(라운드)
-        //
-        //   7주차까지 60초 타이머는 클라이언트에 있었습니다.
-        //   클라이언트가 "끝났다" 고 하고, 자기 점수를 서버에 보내는 구조였죠.
-        //   (GameManager.EndGame 의 SendGameResult 주석)
-        //
-        //   그러면 점수를 조작해서 보낼 수 있습니다.
-        //   6주차에 위치를 서버로 가져왔듯이, 판도 서버로 가져옵니다.
-        //
-        //     판 시작   서버가 정함 → ROUND_START 로 알림
-        //     점수      서버가 셈   → SCORE 로 알림
-        //     판 끝     서버가 정함 → ROUND_END 로 알림 + DB 저장
-        // ═══════════════════════════════════════
+        // ── 점수 ──
+        private const int WAVE_CLEAR_BONUS = 20;
+        private const int REVIVE_BONUS     = 15;
+        private const int WIN_BONUS        = 50;
 
-        /// <summary>한 판 길이 (초) — --round 10 처럼 바꿀 수 있습니다 (시연용)</summary>
-        public static int RoundSeconds = 60;
-
-        /// <summary>판 사이 쉬는 시간 (초) — 결과 화면을 보여주는 시간</summary>
-        public const int BREAK_SECONDS = 5;
-
-        /// <summary>
-        /// 한 사람 줄에 쌓아둘 수 있는 입력 개수 (오늘의 핵심 상수 ①)
-        ///
-        /// ★ 이 상수는 속도핵을 막는 장치가 아닙니다.
-        ///   속도는 STEP_TICKS(걸음 쿨타임)가 막습니다.
-        ///   줄에 300개가 쌓여 있어도 132ms 에 한 칸 이상은 못 갑니다.
-        ///
-        /// 이 상수가 막는 것은 "밀린 입력이 한참 동안 재생되는 것" 입니다.
-        ///
-        ///   상한이 없으면
-        ///     · 치터가 0.04초에 300개를 보내고 손을 떼도
-        ///       캐릭터가 300 x 132ms = 약 40초 동안 혼자 걸어갑니다
-        ///     · 그 사이 새로 누른 키는 300개 뒤에 줄을 서서
-        ///       40초 뒤에야 반영됩니다
-        ///     · 네트워크가 3초 끊겼던 정상 사용자도
-        ///       3초 전 입력을 다 재생하느라 조작이 3초 밀립니다
-        ///     · 줄이 끝없이 길어져 서버 메모리를 먹습니다
-        ///
-        ///   상한이 5면 밀려 봐야 0.66초 분량이고,
-        ///   옛것부터 버리니 금방 최신 입력으로 돌아옵니다.
-        ///
-        /// 왜 0 이 아니라 5 인가 — 네트워크는 고르지 않습니다.
-        /// 132ms 간격으로 보내도 가끔 두 개가 붙어서 옵니다.
-        /// 조금 쌓아둬야 그 울렁임을 흡수해서 안 끊깁니다.
-        /// </summary>
-        private const int MAX_PENDING = 5;
-
-        /// <summary>
-        /// 한 걸음에 필요한 틱 수 (오늘의 핵심 상수 ②)
-        ///
-        /// 틱당 하나씩 꺼내 쓰기만 하면 최고 속도가 초당 30칸이 됩니다.
-        /// 클라이언트는 0.132초마다 한 번 보내니 초당 7~8칸인데,
-        /// 치터는 초당 30칸까지 낼 수 있다는 뜻입니다. 여전히 4배 빠릅니다.
-        ///
-        /// 그래서 걸음에도 쿨타임을 둡니다.
-        /// 4틱 = 132ms = 클라이언트의 이동 쿨다운과 같은 값입니다.
-        ///
-        /// ★ 이 값과 GameConfig.MOVE_COOLDOWN 은 같아야 합니다.
-        ///   서버가 더 느리면 입력이 쌓여서 조작이 밀리고,
-        ///   서버가 더 빠르면 치터에게 여유를 주는 셈입니다.
-        /// </summary>
-        private const int STEP_TICKS = 4;
-
-        /// <summary>
-        /// ═══════════════════════════════════════════════
-        ///  교수님 시연용 스위치 (학생 자료에는 없습니다)
-        ///
-        ///  true 로 켜면 두 가지가 꺼집니다.
-        ///      · 걸음 쿨타임       (STEP_TICKS)    ← 속도핵을 막던 것
-        ///      · 입력 버퍼 상한   (MAX_PENDING)   ← 밀린 입력을 버리던 것
-        ///
-        ///  1교시에 "이제 다 막혔겠죠?" 하고 예제 G 6번을 돌려
-        ///  뚫리는 걸 보여줄 때 씁니다.
-        ///
-        ///  ★ 소스를 주석 처리하지 마세요.
-        ///    실행할 때 --nodefense 를 붙이면 됩니다.
-        ///
-        ///      BattleArenaServer.exe --nodefense
-        ///
-        ///    Visual Studio 에서는
-        ///      프로젝트 속성 → 디버그 → 명령줄 인수 에 --nodefense
-        /// ═══════════════════════════════════════════════
-        /// </summary>
+        /// <summary>--nodefense : 입력 버퍼 상한 · 걸음 쿨타임 · 사격 쿨타임을 끔 (치트 시연용)</summary>
         public static bool DefenseOff = false;
 
+        /// <summary>--slowdb : 게임 결과 저장을 틱 안에서 기다림 (저장 큐가 왜 필요한지 시연용)</summary>
+        public static bool SlowDbDemo = false;
+
+        /// <summary>코어 주변 시작 자리</summary>
+        private static readonly (int x, int y)[] SpawnSlots =
+        {
+            (8, 5), (11, 6), (8, 6), (11, 5), (9, 4), (10, 7), (10, 4), (9, 7),
+        };
+
         private readonly UdpServer _udp;
+        private readonly SaveQueue _saveQueue;
         private readonly Random _rng = new Random();
 
-        // 틱 루프 안에서만 건드리므로 일반 Dictionary 로 충분합니다
-        private readonly Dictionary<int, Item> _items = new Dictionary<int, Item>();
-        private int _nextItemId;
+        private readonly Dictionary<int, Queue<InputCommand>> _pending = new Dictionary<int, Queue<InputCommand>>();
+        private readonly Dictionary<int, Enemy>  _enemies = new Dictionary<int, Enemy>();
+        private readonly Dictionary<int, Bullet> _bullets = new Dictionary<int, Bullet>();
+        private int _nextEnemyId;
+        private int _nextBulletId;
 
-        /// <summary>
-        /// 사람별 입력 줄
-        ///
-        /// UdpServer 의 큐는 전원이 섞인 한 줄입니다.
-        /// 그러면 "이 사람이 몇 개 썼는지" 를 셀 수가 없습니다.
-        /// 사람별로 나눠야 한 명당 하나씩 꺼내 쓸 수 있습니다.
-        /// </summary>
-        private readonly Dictionary<int, Queue<InputCommand>> _pending
-            = new Dictionary<int, Queue<InputCommand>>();
-
-        // ── 판 상태 ──
-        private bool     _inRound;
-        private int      _roundNo;
-        private DateTime _roundStartedAt;
-
-        // [10주차] 이번 판에 일어난 일 (판 로그 → MongoDB)
+        // ── 게임 진행 ──
+        private Phase    _phase = Phase.Waiting;
+        private long     _phaseEndTick;
+        private int      _roundNo;              // 몇 번째 게임인가
+        private int      _wave;                 // 지금 웨이브 (0 = 아직 시작 전)
+        private int      _toSpawn;              // 이번 웨이브에 아직 안 나온 적
+        private long     _nextSpawnTick;
+        private int      _coreHp = CORE_MAX_HP;
+        private DateTime _gameStartedAt;
         private List<RoundEvent> _events = new List<RoundEvent>();
-        private string _leader = "";
-        private DateTime _phaseEndsAt;        // 판 끝 시각 또는 쉬는 시간 끝 시각
+        private bool     _scoreDirty;
 
-        public int  RoundNo => _roundNo;
-        public bool InRound => _inRound;
-
-        private readonly SaveQueue _saveQueue;
-
+        // ── 통계 (2초마다 콘솔에 찍힘) ──
         private long _tick;
         private long _inputCount;
         private long _rejectCount;
         private long _dropCount;
+        private long _shots;
+        private long _fireBlocked;
 
-        public long Tick        => _tick;
-        public long InputCount  => _inputCount;
-        public long RejectCount => _rejectCount;
-        public long DropCount   => _dropCount;
-        public int  ItemCount   => _items.Count;
+        public long  Tick        => _tick;
+        public long  InputCount  => _inputCount;
+        public long  RejectCount => _rejectCount;
+        public long  DropCount   => _dropCount;
+        public long  Shots       => _shots;
+        public long  FireBlocked => _fireBlocked;
+        public int   EnemyCount  => _enemies.Count;
+        public int   BulletCount => _bullets.Count;
+        public int   RoundNo     => _roundNo;
+        public int   Wave        => _wave;
+        public int   CoreHp      => _coreHp;
+        public Phase CurrentPhase => _phase;
+
+        private bool Active => _phase == Phase.Prepare || _phase == Phase.Fighting;
+
+        /// <summary>카운트다운 중이면 남은 초, 아니면 0</summary>
+        public int RemainSeconds =>
+            (_phase == Phase.Prepare || _phase == Phase.Result)
+                ? (int)Math.Max(0, (_phaseEndTick - _tick + TICKS_PER_SEC - 1) / TICKS_PER_SEC)
+                : 0;
 
         public GameLoop(UdpServer udp, SaveQueue saveQueue)
         {
@@ -229,227 +202,77 @@ namespace BattleArenaServer
         }
 
         // ═══════════════════════════════════════
-        // 루프
+        // 틱 루프
         // ═══════════════════════════════════════
         public async Task RunAsync()
         {
-            Console.WriteLine($"[게임] 틱 루프 시작 ({1000 / TICK_MS}fps · 맵 {MAP_W}x{MAP_H})");
-            Console.WriteLine($"[게임] 입력 버퍼 {MAX_PENDING}개 · " +
-                              $"걸음 쿨타임 {STEP_TICKS}틱({STEP_TICKS * TICK_MS}ms)");
-            Console.WriteLine($"[게임] 한 판 {RoundSeconds}초 · 쉬는 시간 {BREAK_SECONDS}초");
+            Console.WriteLine($"[게임] 틱 루프 시작 ({TICKS_PER_SEC}fps · 맵 {MAP_W}x{MAP_H} · 코어 HP {CORE_MAX_HP})");
+            Console.WriteLine($"[게임] 걸음 {STEP_TICKS}틱 · 사격 {FIRE_TICKS}틱 · 입력 버퍼 {MAX_PENDING}개 · 웨이브 {WaveCount}개");
             Console.WriteLine();
 
-            StartRound(GameServer.Instance.GetSessions());
+            // ★ Task.Delay(33) 만 반복하면 Windows 에서는 타이머 해상도(15.6ms) 때문에
+            //   한 틱이 46ms 가까이 늘어집니다. 그러면 서버 걸음이 클라 예측보다 느려져서
+            //   입력이 쌓이고 조작이 밀립니다.
+            //   → "다음 틱 예정 시각" 을 들고 있다가 그 시각까지만 기다립니다. 평균 30틱/초가 유지됩니다.
+            var clock = Stopwatch.StartNew();
+            long nextAt = 0;
 
             while (true)
             {
-                await Task.Delay(TICK_MS);
+                nextAt += TICK_MS;
+                long wait = nextAt - clock.ElapsedMilliseconds;
+                if (wait > 0) await Task.Delay((int)wait);
+                else if (wait < -1000) nextAt = clock.ElapsedMilliseconds;   // 1초 넘게 밀리면 따라잡지 않고 다시 맞춤
+
                 _tick++;
 
-                var sessions = GameServer.Instance.GetSessions();
+                List<ClientSession> sessions = GameServer.Instance.GetSessions();
 
-                // 0. 판 진행 (8주차)
-                UpdateRound(sessions);
-
-                // 1. 받은 입력을 검사해서 사람별 줄에 세운다
-                IntakeInputs();
-
-                // 2. 각 줄에서 하나씩 꺼내 걸음을 옮긴다
-                StepPlayers(sessions);
-
-                // 3. 게임 로직 — 판이 진행 중일 때만
-                if (_inRound)
+                try
                 {
-                    if (_tick % SPAWN_TICKS == 0) SpawnItem();
-                    await CheckPickupsAsync(sessions);
+                    IntakeInputs();
+
+                    // UDP 주소가 등록된 사람 = 맵 위에 있는 사람
+                    List<ClientSession> players = sessions.FindAll(s => s.UdpEndPoint != null);
+
+                    UpdatePhase(players);
+                    StepPlayers(sessions);
+
+                    if (Active)
+                    {
+                        StepBullets();
+                        ResolveBulletHits();               // 총알이 적 칸으로 들어감
+
+                        if (_phase == Phase.Fighting) SpawnEnemies(players);
+                        StepEnemies();
+                        ResolveBulletHits();               // 적이 총알 칸으로 들어감 (서로 엇갈리는 경우)
+
+                        CheckContacts(players);
+                        UpdateRevives(players);
+                        CheckEnd(players);
+                    }
+
+                    if (_scoreDirty)
+                    {
+                        _scoreDirty = false;
+                        BroadcastScore(players);
+                    }
+
+                    await BroadcastAsync(players);
                 }
-
-                // 4. 알리기
-                await BroadcastAsync(sessions);
-            }
-        }
-
-        // ═══════════════════════════════════════
-        // 0. 판 진행 — 시간이 되면 끝내고, 쉬는 시간이 끝나면 새로 시작
-        // ═══════════════════════════════════════
-        private void UpdateRound(List<ClientSession> sessions)
-        {
-            if (DateTime.Now < _phaseEndsAt) return;
-
-            if (_inRound) EndRound(sessions);
-            else          StartRound(sessions);
-        }
-
-        private void StartRound(List<ClientSession> sessions)
-        {
-            _roundNo++;
-            _inRound        = true;
-            _roundStartedAt = DateTime.Now;
-            _phaseEndsAt    = _roundStartedAt.AddSeconds(RoundSeconds);
-
-            // 점수와 맵을 새로
-            _items.Clear();
-            _events = new List<RoundEvent>();
-            _leader = "";
-            foreach (var s in sessions)
-            {
-                s.Score = 0;
-                s.Coins = 0;
-                s.Gems  = 0;
-            }
-
-            Console.WriteLine($"[판] {_roundNo}판 시작 ({RoundSeconds}초)");
-
-            GameServer.Instance.Broadcast(new RoundStartPacket
-            {
-                RoundNo = _roundNo,
-                Seconds = RoundSeconds,
-            });
-
-            _ = BroadcastScoreAsync(sessions);
-        }
-
-        /// <summary>
-        /// 판 끝 — 순위를 매겨 알리고, DB 저장을 "맡긴다"
-        /// </summary>
-        private void EndRound(List<ClientSession> sessions)
-        {
-            _inRound     = false;
-            _phaseEndsAt = DateTime.Now.AddSeconds(BREAK_SECONDS);
-            _items.Clear();
-
-            // ── 순위 : 점수 높은 순, 같으면 먼저 접속한 순 ──
-            //   UdpEndPoint 가 있는 사람 = 실제로 게임 화면에 들어온 사람
-            var players = sessions.FindAll(s => s.UdpEndPoint != null);
-            players.Sort((a, b) => b.Score != a.Score ? b.Score.CompareTo(a.Score)
-                                                      : a.PlayerId.CompareTo(b.PlayerId));
-
-            var board = new StringBuilder();
-            for (int i = 0; i < players.Count; i++)
-            {
-                if (board.Length > 0) board.Append('|');
-                board.Append($"{i + 1},{players[i].Nickname},{players[i].Score}");
-            }
-
-            Console.WriteLine($"[판] {_roundNo}판 끝 — {players.Count}명 · " +
-                              (players.Count > 0 ? $"1위 {players[0].Nickname} {players[0].Score}점" : "참가자 없음"));
-
-            GameServer.Instance.Broadcast(new RoundEndPacket
-            {
-                RoundNo   = _roundNo,
-                Board     = board.ToString(),
-                NextInSec = BREAK_SECONDS,
-            });
-
-            // ═══════════════════════════════════════
-            // [8주차 TODO 7 · 완성] 판 결과를 저장 큐에 넣기
-            //
-            //   1. MatchRecord 를 만든다
-            //        RoundNo, StartedAt = _roundStartedAt, EndedAt = DateTime.Now
-            //   2. players 를 순서대로 돌면서 MatchEntry 를 추가한다
-            //        ★ PlayerId 에는 s.DbPlayerId 를 넣습니다 (접속 번호 아님)
-            //        ★ DbPlayerId 가 0 인 손님은 건너뜁니다
-            //        Ranking 은 i + 1
-            //   3. 저장할 사람이 한 명 이상이면 _saveQueue.Enqueue(record)
-            //
-            //   ★ await MatchRepository.SaveAsync(...) 를 여기서 부르면 안 됩니다
-            //     이 함수는 틱 안에서 돕니다. 저장이 끝날 때까지 게임 전체가 멈춥니다.
-            //     (수업 시연에서 직접 봤습니다)
-            // ═══════════════════════════════════════
-            var record = new MatchRecord
-            {
-                RoundNo   = _roundNo,
-                StartedAt = _roundStartedAt,
-                EndedAt   = DateTime.Now,
-                Events    = _events,          // [10주차] 판 로그
-            };
-
-            var seen = new HashSet<int>();
-            for (int i = 0; i < players.Count; i++)
-            {
-                ClientSession s = players[i];
-                if (s.DbPlayerId == 0) continue;           // 손님은 저장하지 않음
-                if (!seen.Add(s.DbPlayerId)) continue;     // 같은 계정이 두 번이면 한 번만
-
-                record.Entries.Add(new MatchEntry
+                catch (Exception ex)
                 {
-                    PlayerId = s.DbPlayerId,
-                    Nickname = s.Nickname,
-                    Score    = s.Score,
-                    Ranking  = i + 1,
-                    Coins    = s.Coins,
-                    Gems     = s.Gems,
-                });
-            }
-
-            if (record.Entries.Count > 0)
-            {
-                if (SlowDbDemo)
-                {
-                    // ✗ 시연용 : 틱 안에서 저장을 기다립니다 (학생 자료에는 없음)
-                    BlockingSaveForDemo(record);
-                }
-                else
-                {
-                    _saveQueue.Enqueue(record);            // ✓ 넣고 바로 다음 틱으로
-                    Console.WriteLine($"[판] {_roundNo}판 결과를 저장 큐에 넣었습니다 ({record.Entries.Count}명)");
+                    // ★ 한 틱에서 예외가 나도 루프는 계속 돕니다.
+                    //   RunAsync 는 아무도 await 하지 않으므로, 예외가 새면 게임이 조용히 멈춥니다.
+                    Console.ForegroundColor = ConsoleColor.Red;
+                    Console.WriteLine($"[게임 루프 에러] {ex}");
+                    Console.ResetColor();
                 }
             }
         }
 
-        /// <summary>
-        /// 교수님 시연용 스위치 (학생 자료에는 없습니다)
-        ///
-        /// --slowdb 를 붙이면 판 저장을 틱 안에서 "기다립니다".
-        /// 저장마다 2초씩 일부러 늦춰서, 그동안 게임 전체가 멈추는 걸 보여줍니다.
-        /// </summary>
-        public static bool SlowDbDemo = false;
-
-        private void BlockingSaveForDemo(MatchRecord record)
-        {
-            Console.ForegroundColor = ConsoleColor.Red;
-            Console.WriteLine("[판] ✗ 틱 안에서 저장을 기다립니다 (--slowdb) — 게임이 멈춥니다");
-            Console.ResetColor();
-
-            var sw = System.Diagnostics.Stopwatch.StartNew();
-            System.Threading.Thread.Sleep(2000);              // 느린 DB 흉내
-            try { MatchRepository.SaveAsync(record).GetAwaiter().GetResult(); }
-            catch (Exception ex) { Console.WriteLine($"[판] 저장 실패 : {ex.Message}"); }
-
-            Console.ForegroundColor = ConsoleColor.Red;
-            Console.WriteLine($"[판] ✗ 저장이 끝났습니다 — {sw.ElapsedMilliseconds}ms 동안 틱이 멈춰 있었습니다");
-            Console.ResetColor();
-        }
-
-        /// <summary>
-        /// 막 들어온 사람에게 지금 판 상황을 알려 줍니다
-        ///
-        /// 판 도중에 들어오면 남은 시간만큼만 플레이합니다.
-        /// 쉬는 시간에 들어오면 다음 판 시작 신호를 기다립니다.
-        /// </summary>
-        public async Task SendRoundInfoAsync(ClientSession s)
-        {
-            if (!_inRound) return;
-
-            int remain = (int)Math.Ceiling((_phaseEndsAt - DateTime.Now).TotalSeconds);
-            if (remain < 1) return;
-
-            await s.SendAsync(new RoundStartPacket
-            {
-                RoundNo = _roundNo,
-                Seconds = remain,
-            });
-        }
-
-        /// <summary>통계 출력용 — 지금 판의 남은 시간</summary>
-        public int RemainSeconds =>
-            Math.Max(0, (int)Math.Ceiling((_phaseEndsAt - DateTime.Now).TotalSeconds));
-
         // ═══════════════════════════════════════
-        // 1. 받기 — 검사해서 줄에 세우기만 합니다
-        //
-        //    여기서는 "움직이지" 않습니다.
-        //    움직이는 것은 StepPlayers 가 합니다.
+        // 1. 입력 검증 — 클라이언트를 믿지 않습니다
         // ═══════════════════════════════════════
         private void IntakeInputs()
         {
@@ -457,21 +280,20 @@ namespace BattleArenaServer
             {
                 _inputCount++;
 
-                // ── 검사 1 : 로그인한 사람인가 ──
+                // ① 접속해서 로그인까지 한 사람인가
                 ClientSession? s = GameServer.Instance.FindSession(cmd.PlayerId);
-                if (s == null)
+                if (s == null || !s.LoggedIn)
                 {
                     _rejectCount++;
                     continue;
                 }
 
-                // ── 검사 2 : 정말 그 사람이 보낸 건가 ──
-                //   패킷에 적힌 PlayerId 를 그대로 믿으면
-                //   누구든 남의 ID 를 적어 보낼 수 있습니다.
+                // ② 처음 온 주소를 기억하고, 그 뒤로는 같은 주소만 받습니다 (남의 번호로 조작 막기)
                 if (s.UdpEndPoint == null)
                 {
                     s.UdpEndPoint = cmd.From;
                     Console.WriteLine($"[UDP] {s.Nickname} 주소 등록 : {cmd.From}");
+                    OnPlayerEnterWorld(s);
                 }
                 else if (!Equals(s.UdpEndPoint, cmd.From))
                 {
@@ -479,9 +301,20 @@ namespace BattleArenaServer
                     continue;
                 }
 
-                // ── 검사 3 : 지난 번호인가 ──
-                //   UDP 는 순서를 보장하지 않습니다.
-                //   늦게 도착한 옛날 패킷은 버립니다.
+                // ③ 한 번에 한 칸 / 8방향만
+                if (Math.Abs(cmd.Dx) > 1 || Math.Abs(cmd.Dy) > 1)
+                {
+                    _rejectCount++;
+                    continue;
+                }
+
+                if (cmd.Kind == InputKind.Fire)
+                {
+                    HandleFire(s, cmd);
+                    continue;
+                }
+
+                // ④ 지난 번호(중복 · 늦게 온 패킷)는 버림
                 if (cmd.Seq <= s.LastSeq)
                 {
                     _rejectCount++;
@@ -489,96 +322,303 @@ namespace BattleArenaServer
                 }
                 s.LastSeq = cmd.Seq;
 
-                // ── 검사 4 : 한 걸음 거리인가 ──
-                if (Math.Abs(cmd.Dx) > 1 || Math.Abs(cmd.Dy) > 1)
-                {
-                    _rejectCount++;
-                    continue;
-                }
-
-                // ── 통과 : 줄에 세운다 ──
                 if (!_pending.TryGetValue(cmd.PlayerId, out Queue<InputCommand>? q))
                 {
                     q = new Queue<InputCommand>();
                     _pending[cmd.PlayerId] = q;
                 }
 
-                // ★ 줄이 꽉 찼으면 "가장 오래된 것" 을 버립니다
-                //
-                //   정상 클라이언트는 여기 걸리지 않습니다.
-                //   0.132초마다 한 번 보내고 서버도 그 속도로 꺼내니
-                //   줄 길이가 0~1 사이에서 움직입니다.
-                //
-                //   걸리는 건 치터, 또는 네트워크가 끊겼다 돌아와서
-                //   밀린 입력이 한꺼번에 도착한 경우입니다.
-                //
-                //   ── 왜 새것이 아니라 옛것을 버리나 ──
-                //
-                //   새것을 버리면 서버는 옛 입력(1~5번)만 처리하고
-                //   AckSeq 가 5 에서 멈춥니다. 클라는 버려진 6~12번을
-                //   "아직 확인 안 됨" 으로 계속 들고 있어서
-                //   서버 위치 + 7칸에 머뭅니다. 서버와 영영 어긋납니다.
-                //
-                //   옛것을 버리면 남는 건 8~12번이고, 첫 처리에서
-                //   AckSeq 가 8 이 됩니다. 클라는 1~8번을 한꺼번에 지우고
-                //   바로 서버 위치로 맞춰집니다.
-                //
-                //   입력은 "그 순간의 의도" 라서 최신 것이 더 중요합니다.
-                //
-                //   속도핵을 쓰면 여기서 폐기 숫자가 크게 오릅니다.
-                //   (속도를 막는 건 StepPlayers 의 걸음 쿨타임이고,
-                //    여기는 그 흔적이 숫자로 남는 곳입니다)
+                // ⑤ 줄이 꽉 차면 가장 오래된 것을 버림 (속도핵이 보내 봐야 쌓이지 않음)
                 if (!DefenseOff && q.Count >= MAX_PENDING)
                 {
-                    q.Dequeue();          // 가장 오래된 것을 버리고
+                    q.Dequeue();
                     _dropCount++;
                 }
 
-                q.Enqueue(cmd);           // 방금 온 것은 넣는다
+                q.Enqueue(cmd);
             }
         }
 
+        /// <summary>
+        /// FIRE 검증
+        ///
+        ///   번호 · 방향 · 살아 있나 · 쿨타임 · 동시에 띄운 총알 수
+        ///   클라가 1초에 100발을 보내도 서버가 만드는 총알은 FIRE_TICKS 마다 한 발입니다.
+        /// </summary>
+        private void HandleFire(ClientSession s, InputCommand cmd)
+        {
+            if (cmd.Seq <= s.LastFireSeq)
+            {
+                _rejectCount++;
+                return;
+            }
+            s.LastFireSeq = cmd.Seq;
+
+            if (cmd.Dx == 0 && cmd.Dy == 0)
+            {
+                _rejectCount++;
+                return;
+            }
+
+            // 게임 중이 아니거나 쓰러져 있으면 그냥 무시 (치트는 아님)
+            if (!Active || !s.InGame || s.Downed) return;
+
+            if (!DefenseOff)
+            {
+                if (_tick + FIRE_GRACE_TICKS < s.NextFireTick || CountBullets(s.PlayerId) >= MAX_BULLETS_PER_PLAYER)
+                {
+                    _fireBlocked++;
+                    return;
+                }
+            }
+
+            s.NextFireTick = _tick + FIRE_TICKS;
+            s.FacingDx = cmd.Dx;
+            s.FacingDy = cmd.Dy;
+
+            var b = new Bullet
+            {
+                Id           = ++_nextBulletId,
+                X            = s.X,
+                Y            = s.Y,
+                Dx           = cmd.Dx,
+                Dy           = cmd.Dy,
+                OwnerId      = s.PlayerId,
+                RangeLeft    = BULLET_RANGE,
+                NextStepTick = _tick,          // 이번 틱에 바로 한 칸 나갑니다
+            };
+            _bullets[b.Id] = b;
+            _shots++;
+        }
+
+        private int CountBullets(int ownerId)
+        {
+            int n = 0;
+            foreach (var b in _bullets.Values)
+                if (b.OwnerId == ownerId) n++;
+            return n;
+        }
+
         // ═══════════════════════════════════════
-        // 2. 걸음 — 서버가 시계를 갖는 지점
-        //
-        //    조건 두 개를 모두 만족해야 한 걸음입니다.
-        //
-        //      (1) 걸음 쿨타임이 끝났나   STEP_TICKS 마다 한 번
-        //      (2) 줄에 입력이 있나        없으면 가만히 있는다
-        //
-        //    줄에 5개가 쌓여 있어도 쿨타임이 안 끝났으면 안 움직입니다.
-        //    남은 것은 다음 차례로 넘어갑니다.
-        //
-        //    → 패킷을 아무리 빨리 보내도 속도가 안 빨라집니다
+        // 2. 게임 단계
+        // ═══════════════════════════════════════
+        private void UpdatePhase(List<ClientSession> players)
+        {
+            switch (_phase)
+            {
+                case Phase.Waiting:
+                    if (players.Count > 0) StartGame(players);
+                    break;
+
+                case Phase.Prepare:
+                    if (_tick >= _phaseEndTick) StartWave(players);
+                    break;
+
+                case Phase.Result:
+                    if (_tick >= _phaseEndTick)
+                    {
+                        _phase = Phase.Waiting;
+                        if (players.Count > 0) StartGame(players);
+                    }
+                    break;
+            }
+        }
+
+        private void StartGame(List<ClientSession> players)
+        {
+            _roundNo++;
+            _wave          = 0;
+            _toSpawn       = 0;
+            _coreHp        = CORE_MAX_HP;
+            _gameStartedAt = DateTime.Now;
+            _events        = new List<RoundEvent>();
+            _enemies.Clear();
+            _bullets.Clear();
+
+            for (int i = 0; i < players.Count; i++)
+                PlaceForGame(players[i], i);
+
+            _phase        = Phase.Prepare;
+            _phaseEndTick = _tick + FIRST_WAVE_READY_TICKS;
+
+            Console.ForegroundColor = ConsoleColor.Cyan;
+            Console.WriteLine($"[게임] {_roundNo}번째 게임 시작 — {players.Count}명 · 웨이브 {WaveCount}개 · 코어 HP {CORE_MAX_HP}");
+            Console.ResetColor();
+
+            GameServer.Instance.Broadcast(new RoundStartPacket
+            {
+                RoundNo   = _roundNo,
+                Wave      = 0,
+                WaveCount = WaveCount,
+                CoreMaxHp = CORE_MAX_HP,
+            });
+
+            int sec = FIRST_WAVE_READY_TICKS / TICKS_PER_SEC;
+            GameServer.Instance.Broadcast(new WavePacket
+            {
+                Kind      = "ready",
+                Wave      = 1,
+                WaveCount = WaveCount,
+                Seconds   = sec,
+                Message   = $"{sec}초 뒤 웨이브 1 시작 — 코어를 지켜라!",
+            });
+
+            _scoreDirty = true;
+        }
+
+        /// <summary>게임 시작 또는 중간 참가 — 코어 옆 자리에 세우고 기록을 0 으로</summary>
+        private void PlaceForGame(ClientSession s, int slot)
+        {
+            (int x, int y) = SpawnSlots[slot % SpawnSlots.Length];
+
+            s.X               = x;
+            s.Y               = y;
+            s.Hp              = PLAYER_MAX_HP;
+            s.Downed          = false;
+            s.ReviveTicks     = 0;
+            s.InvulnUntilTick = _tick + 60;
+            s.NextFireTick    = 0;
+            s.Score           = 0;
+            s.Kills           = 0;
+            s.Revives         = 0;
+            s.Downs           = 0;
+            s.InGame          = true;
+
+            DropQueuedMoves(s);
+        }
+
+        /// <summary>
+        /// 순간이동 · 쓰러짐 때 쌓인 걸음을 버립니다
+        ///
+        ///   AckSeq 를 받은 번호까지 올려 둬야 클라이언트가 버려진 입력을 다시 적용(보정)하지 않습니다.
+        /// </summary>
+        private void DropQueuedMoves(ClientSession s)
+        {
+            if (_pending.TryGetValue(s.PlayerId, out Queue<InputCommand>? q)) q.Clear();
+            s.AckSeq = s.LastSeq;
+        }
+
+        /// <summary>UDP 첫 패킷이 온 순간 — 게임 중이면 바로 참가시킵니다</summary>
+        private void OnPlayerEnterWorld(ClientSession s)
+        {
+            int inGame = 0;
+            foreach (var p in GameServer.Instance.GetSessions())
+                if (p != s && p.InGame && p.UdpEndPoint != null) inGame++;
+
+            // 이미 누가 서 있는 자리는 피합니다
+            int slot = inGame;
+            for (int i = 0; i < SpawnSlots.Length; i++)
+            {
+                (int x, int y) = SpawnSlots[(inGame + i) % SpawnSlots.Length];
+                if (!IsPlayerAt(x, y, s)) { slot = inGame + i; break; }
+            }
+
+            if (Active)
+            {
+                PlaceForGame(s, slot);
+                AddEvent("join", s.Nickname);
+                Console.WriteLine($"[게임] {s.Nickname} 중간 참가 (웨이브 {_wave})");
+                _scoreDirty = true;
+            }
+            else
+            {
+                // 대기 · 결과 화면 중 — 자리만 잡아 두고 다음 게임부터 참가
+                (s.X, s.Y) = SpawnSlots[slot % SpawnSlots.Length];
+                s.Hp     = PLAYER_MAX_HP;
+                s.Downed = false;
+            }
+        }
+
+        private static bool IsPlayerAt(int x, int y, ClientSession except)
+        {
+            foreach (var p in GameServer.Instance.GetSessions())
+                if (p != except && p.UdpEndPoint != null && p.X == x && p.Y == y) return true;
+            return false;
+        }
+
+        private void StartWave(List<ClientSession> players)
+        {
+            int inGame = players.FindAll(p => p.InGame).Count;
+
+            _wave++;
+            _phase         = Phase.Fighting;
+            _toSpawn       = WaveSize(_wave, Math.Max(1, inGame));
+            _nextSpawnTick = _tick;
+
+            AddEvent("wave_start", "", wave: _wave);
+            Console.WriteLine($"[웨이브] {_roundNo}번째 게임 · 웨이브 {_wave}/{WaveCount} 시작 — 적 {_toSpawn}마리 · {inGame}명");
+
+            GameServer.Instance.Broadcast(new WavePacket
+            {
+                Kind      = "start",
+                Wave      = _wave,
+                WaveCount = WaveCount,
+                Message   = $"웨이브 {_wave}/{WaveCount} 시작! 적 {_toSpawn}마리",
+            });
+        }
+
+        /// <summary>웨이브 크기 — 웨이브가 갈수록, 사람이 많을수록 많아집니다</summary>
+        public static int WaveSize(int wave, int players) => 4 + wave * 2 + (players - 1) * 2;
+
+        /// <summary>적이 나오는 간격 (틱) — 뒤 웨이브일수록 촘촘</summary>
+        private static int SpawnInterval(int wave) => Math.Max(12, 40 - wave * 5);
+
+        private void WaveClear(List<ClientSession> inGame)
+        {
+            foreach (var p in inGame) p.Score += WAVE_CLEAR_BONUS;
+            _scoreDirty = true;
+
+            AddEvent("wave_clear", "", wave: _wave);
+            Console.WriteLine($"[웨이브] 웨이브 {_wave} 클리어 (코어 HP {_coreHp})");
+
+            if (_wave >= WaveCount)
+            {
+                EndGame(true, $"웨이브 {WaveCount}개를 모두 막아냈습니다");
+                return;
+            }
+
+            _phase        = Phase.Prepare;
+            _phaseEndTick = _tick + WAVE_BREAK_TICKS;
+
+            int sec = WAVE_BREAK_TICKS / TICKS_PER_SEC;
+            GameServer.Instance.Broadcast(new WavePacket
+            {
+                Kind      = "clear",
+                Wave      = _wave,
+                WaveCount = WaveCount,
+                Seconds   = sec,
+                Message   = $"웨이브 {_wave} 클리어! +{WAVE_CLEAR_BONUS} · {sec}초 뒤 웨이브 {_wave + 1}",
+            });
+        }
+
+        // ═══════════════════════════════════════
+        // 3. 걸음 — 6주차 그대로 + 코어 칸은 못 지나감 + 쓰러지면 못 움직임
         // ═══════════════════════════════════════
         private void StepPlayers(List<ClientSession> sessions)
         {
             foreach (var s in sessions)
             {
-                // (1) 아직 걸음 차례가 아니면 넘어갑니다
                 if (!DefenseOff && _tick < s.NextStepTick) continue;
 
-                // (2) 줄에 입력이 없으면 가만히 있습니다
                 if (!_pending.TryGetValue(s.PlayerId, out Queue<InputCommand>? q)) continue;
                 if (q.Count == 0) continue;
 
                 InputCommand cmd = q.Dequeue();
-
                 s.NextStepTick = _tick + STEP_TICKS;
+                s.AckSeq       = cmd.Seq;              // 영수증은 쓰러져 있어도 줍니다 (클라 보정이 맞도록)
 
-                // 좌표는 서버가 계산합니다
-                s.X = Math.Clamp(s.X + cmd.Dx, 0, MAP_W - 1);
-                s.Y = Math.Clamp(s.Y + cmd.Dy, 0, MAP_H - 1);
+                if (s.Downed) continue;
 
-                // ★ 어디까지 반영했는지 적어둡니다
-                //
-                //   이 번호를 STATE 에 실어 보내면 클라이언트가
-                //   "내 152번까지는 서버가 처리했구나" 를 알 수 있습니다.
-                //   그래야 자기 예측을 맞춰볼 수 있습니다.
-                s.AckSeq = cmd.Seq;
+                if (cmd.Dx != 0 || cmd.Dy != 0)
+                {
+                    s.FacingDx = cmd.Dx;
+                    s.FacingDy = cmd.Dy;
+                }
+
+                (s.X, s.Y) = StepGrid(s.X, s.Y, cmd.Dx, cmd.Dy);
             }
 
-            // 나간 사람의 줄 치우기
+            // 나간 사람의 입력 줄 정리
             if (_pending.Count > sessions.Count)
             {
                 var live = new HashSet<int>();
@@ -592,147 +632,516 @@ namespace BattleArenaServer
             }
         }
 
-        // ═══════════════════════════════════════
-        // 3. 아이템
-        // ═══════════════════════════════════════
-        private void SpawnItem()
+        /// <summary>
+        /// 한 걸음 계산 — 클라이언트 GameManager.StepGrid 와 글자 그대로 같아야 예측이 맞습니다
+        /// </summary>
+        public static (int x, int y) StepGrid(int x, int y, int dx, int dy)
         {
-            if (_items.Count >= MAX_ITEMS) return;
+            int nx = Math.Clamp(x + dx, 0, MAP_W - 1);
+            int ny = Math.Clamp(y + dy, 0, MAP_H - 1);
+            if (IsCore(nx, ny)) return (x, y);     // 코어 칸은 막혀 있음
+            return (nx, ny);
+        }
 
-            // 틱 루프 안에서만 증가시키므로 Interlocked 가 필요 없습니다
-            int id = ++_nextItemId;
+        public static bool IsCore(int x, int y)
+            => x >= CORE_X0 && x <= CORE_X1 && y >= CORE_Y0 && y <= CORE_Y1;
 
-            _items[id] = new Item
+        // ═══════════════════════════════════════
+        // 4. 총알
+        // ═══════════════════════════════════════
+        private void StepBullets()
+        {
+            if (_bullets.Count == 0) return;
+
+            var gone = new List<int>();
+            foreach (var b in _bullets.Values)
             {
-                Id   = id,
-                X    = _rng.Next(0, MAP_W),
-                Y    = _rng.Next(0, MAP_H),
-                Type = _rng.Next(100) < GEM_PERCENT ? 1 : 0,
+                if (_tick < b.NextStepTick) continue;
+                b.NextStepTick = _tick + BULLET_STEP_TICKS;
+
+                b.X += b.Dx;
+                b.Y += b.Dy;
+                b.RangeLeft--;
+
+                bool outside = b.X < 0 || b.X >= MAP_W || b.Y < 0 || b.Y >= MAP_H;
+                if (outside || IsCore(b.X, b.Y) || b.RangeLeft < 0) gone.Add(b.Id);
+            }
+            foreach (int id in gone) _bullets.Remove(id);
+        }
+
+        /// <summary>총알과 적이 같은 칸이면 명중 — 적 HP 0 이면 처치</summary>
+        private void ResolveBulletHits()
+        {
+            if (_bullets.Count == 0 || _enemies.Count == 0) return;
+
+            var used = new List<int>();
+            foreach (var b in _bullets.Values)
+            {
+                Enemy? target = null;
+                foreach (var e in _enemies.Values)
+                {
+                    if (e.X == b.X && e.Y == b.Y) { target = e; break; }
+                }
+                if (target == null) continue;
+
+                used.Add(b.Id);
+                target.Hp--;
+                if (target.Hp <= 0) KillEnemy(target, b.OwnerId);
+            }
+            foreach (int id in used) _bullets.Remove(id);
+        }
+
+        private void KillEnemy(Enemy e, int ownerId)
+        {
+            _enemies.Remove(e.Id);
+
+            int points = EnemyKind.Points[e.Kind];
+            ClientSession? owner = GameServer.Instance.FindSession(ownerId);
+            string who = owner?.Nickname ?? "?";
+
+            if (owner != null && owner.InGame)
+            {
+                owner.Kills++;
+                owner.Score += points;
+                _scoreDirty = true;
+            }
+
+            AddEvent("kill", who, enemy: EnemyKind.Code[e.Kind], points: points, x: e.X, y: e.Y);
+
+            GameServer.Instance.Broadcast(new EventPacket
+            {
+                Kind     = "kill",
+                PlayerId = ownerId,
+                Nickname = who,
+                Message  = $"{who} → {EnemyKind.Name[e.Kind]} 처치 +{points}",
+            });
+        }
+
+        // ═══════════════════════════════════════
+        // 5~6. 적
+        // ═══════════════════════════════════════
+        private void SpawnEnemies(List<ClientSession> players)
+        {
+            if (_toSpawn <= 0 || _tick < _nextSpawnTick) return;
+            _nextSpawnTick = _tick + SpawnInterval(_wave);
+
+            (int x, int y) = PickSpawnCell(players);
+
+            // 마지막 웨이브의 마지막 적은 브루트
+            int kind = (_wave == WaveCount && _toSpawn == 1) ? EnemyKind.BRUTE : PickKind(_wave);
+
+            var e = new Enemy
+            {
+                Id           = ++_nextEnemyId,
+                X            = x,
+                Y            = y,
+                Kind         = kind,
+                Hp           = EnemyKind.MaxHp[kind],
+                NextStepTick = _tick + EnemyKind.StepTicks[kind],
             };
+            _enemies[e.Id] = e;
+            _toSpawn--;
         }
 
-        private async Task CheckPickupsAsync(List<ClientSession> sessions)
+        /// <summary>가장자리 한 칸 — 플레이어 바로 옆(3칸 이내)에는 안 나오게</summary>
+        private (int x, int y) PickSpawnCell(List<ClientSession> players)
         {
-            if (_items.Count == 0) return;
-
-            var taken = new List<(ClientSession who, Item what)>();
-
-            foreach (var s in sessions)
+            int x = 0, y = 0;
+            for (int attempt = 0; attempt < 20; attempt++)
             {
-                if (s.UdpEndPoint == null) continue;   // 아직 게임에 안 들어온 사람
-
-                foreach (var item in _items.Values)
+                switch (_rng.Next(4))
                 {
-                    if (Math.Abs(item.X - s.X) > PICK_RANGE) continue;
-                    if (Math.Abs(item.Y - s.Y) > PICK_RANGE) continue;
-
-                    taken.Add((s, item));
-                    break;      // 한 틱에 하나만
-                }
-            }
-
-            // ★ 먼저 찾은 사람이 가져갑니다.
-            //   틱 루프가 혼자 돌기 때문에 순서가 확정됩니다.
-            //   두 명이 "동시에" 먹는 일은 일어나지 않습니다.
-            foreach (var (who, what) in taken)
-            {
-                if (!_items.Remove(what.Id)) continue;   // 이미 누가 가져감
-
-                who.Score += what.Points;
-                if (what.Type == 1) who.Gems++;
-                else                who.Coins++;
-
-                // [10주차] 판 로그 — 아이템 먹음
-                double t = Math.Round((DateTime.Now - _roundStartedAt).TotalSeconds, 1);
-                _events.Add(new RoundEvent
-                {
-                    T = t, Type = "pickup", Who = who.Nickname,
-                    Item = what.Type == 1 ? "gem" : "coin", Points = what.Points, X = what.X, Y = what.Y,
-                });
-
-                // [10주차] 판 로그 — 선두가 바뀜 (모양이 다른 사건)
-                ClientSession? top = null;
-                foreach (var s in sessions)
-                    if (top == null || s.Score > top.Score) top = s;
-                if (top != null && top.Score > 0 && top.Nickname != _leader)
-                {
-                    _leader = top.Nickname;
-                    _events.Add(new RoundEvent { T = t, Type = "lead", Who = top.Nickname, Score = top.Score });
+                    case 0:  x = _rng.Next(MAP_W); y = 0;          break;
+                    case 1:  x = _rng.Next(MAP_W); y = MAP_H - 1;  break;
+                    case 2:  x = 0;         y = _rng.Next(MAP_H);  break;
+                    default: x = MAP_W - 1; y = _rng.Next(MAP_H);  break;
                 }
 
-                GameServer.Instance.Broadcast(new TakenPacket
-                {
-                    ItemId   = what.Id,
-                    PlayerId = who.PlayerId,
-                    Nickname = who.Nickname,
-                    ItemType = what.Type,
-                    Points   = what.Points,
-                });
-            }
+                bool near = false;
+                foreach (var p in players)
+                    if (Math.Abs(p.X - x) <= 3 && Math.Abs(p.Y - y) <= 3) { near = true; break; }
 
-            if (taken.Count > 0)
-                await BroadcastScoreAsync(sessions);
+                if (!near) break;
+            }
+            return (x, y);
         }
 
-        private Task BroadcastScoreAsync(List<ClientSession> sessions)
+        /// <summary>웨이브별 적 구성 — 2웨이브부터 러너, 3웨이브부터 브루트</summary>
+        private int PickKind(int wave)
+        {
+            int brute  = wave >= 3 ? Math.Min(10 + (wave - 3) * 8, 35) : 0;
+            int runner = wave >= 2 ? Math.Min(25 + (wave - 2) * 5, 40) : 0;
+
+            int r = _rng.Next(100);
+            if (r < brute)          return EnemyKind.BRUTE;
+            if (r < brute + runner) return EnemyKind.RUNNER;
+            return EnemyKind.SLIME;
+        }
+
+        /// <summary>
+        /// 적 이동 — 코어에서 가장 가까운 칸을 향해 한 칸 (대각선 포함)
+        /// 코어 바로 옆에 도착하면 다음 걸음에 코어를 공격하고 사라집니다.
+        /// </summary>
+        private void StepEnemies()
+        {
+            if (_enemies.Count == 0) return;
+
+            var attackers = new List<Enemy>();
+            foreach (var e in _enemies.Values)
+            {
+                if (_tick < e.NextStepTick) continue;
+                e.NextStepTick = _tick + EnemyKind.StepTicks[e.Kind];
+
+                int tx = Math.Clamp(e.X, CORE_X0, CORE_X1);
+                int ty = Math.Clamp(e.Y, CORE_Y0, CORE_Y1);
+
+                if (Math.Abs(tx - e.X) <= 1 && Math.Abs(ty - e.Y) <= 1)
+                {
+                    attackers.Add(e);
+                    continue;
+                }
+
+                e.X += Math.Sign(tx - e.X);
+                e.Y += Math.Sign(ty - e.Y);
+            }
+
+            foreach (var e in attackers) HitCore(e);
+        }
+
+        private void HitCore(Enemy e)
+        {
+            _enemies.Remove(e.Id);
+
+            int dmg = EnemyKind.CoreDamage[e.Kind];
+            _coreHp = Math.Max(0, _coreHp - dmg);
+
+            AddEvent("core_hit", "", enemy: EnemyKind.Code[e.Kind], x: e.X, y: e.Y, coreHp: _coreHp);
+
+            GameServer.Instance.Broadcast(new EventPacket
+            {
+                Kind    = "core",
+                Message = $"코어 피격! {EnemyKind.Name[e.Kind]} -{dmg} (코어 HP {_coreHp}/{CORE_MAX_HP})",
+            });
+        }
+
+        // ═══════════════════════════════════════
+        // 7. 피격 · 쓰러짐
+        // ═══════════════════════════════════════
+        private void CheckContacts(List<ClientSession> players)
+        {
+            if (_enemies.Count == 0) return;
+
+            foreach (var s in players)
+            {
+                if (!s.InGame || s.Downed) continue;
+                if (_tick < s.InvulnUntilTick) continue;
+
+                Enemy? hit = null;
+                foreach (var e in _enemies.Values)
+                {
+                    if (e.X == s.X && e.Y == s.Y) { hit = e; break; }
+                }
+                if (hit == null) continue;
+
+                // 부딪힌 적은 터집니다 (처치 점수는 없음)
+                _enemies.Remove(hit.Id);
+
+                s.Hp--;
+                s.InvulnUntilTick = _tick + HURT_INVULN_TICKS;
+
+                if (s.Hp <= 0) Down(s);
+            }
+        }
+
+        private void Down(ClientSession s)
+        {
+            s.Hp          = 0;
+            s.Downed      = true;
+            s.ReviveTicks = 0;
+            s.Downs++;
+            DropQueuedMoves(s);
+
+            AddEvent("down", s.Nickname, x: s.X, y: s.Y);
+            Console.WriteLine($"[게임] {s.Nickname} 쓰러짐 ({s.X},{s.Y})");
+
+            GameServer.Instance.Broadcast(new EventPacket
+            {
+                Kind     = "down",
+                PlayerId = s.PlayerId,
+                Nickname = s.Nickname,
+                Message  = $"{s.Nickname} 쓰러짐! 옆에 {REVIVE_TICKS / TICKS_PER_SEC}초 서 있으면 살릴 수 있습니다",
+            });
+        }
+
+        // ═══════════════════════════════════════
+        // 8. 부활 — 서버가 위치로 판정합니다 (클라가 "살렸다" 고 주장할 수 없음)
+        // ═══════════════════════════════════════
+        private void UpdateRevives(List<ClientSession> players)
+        {
+            foreach (var d in players)
+            {
+                if (!d.InGame || !d.Downed) continue;
+
+                ClientSession? helper = null;
+                foreach (var p in players)
+                {
+                    if (p == d || !p.InGame || p.Downed) continue;
+                    if (Math.Abs(p.X - d.X) <= REVIVE_RANGE && Math.Abs(p.Y - d.Y) <= REVIVE_RANGE)
+                    {
+                        helper = p;
+                        break;
+                    }
+                }
+
+                if (helper == null)
+                {
+                    d.ReviveTicks = Math.Max(0, d.ReviveTicks - 2);    // 떠나면 게이지가 천천히 줄어듦
+                    continue;
+                }
+
+                d.ReviveTicks++;
+                if (d.ReviveTicks < REVIVE_TICKS) continue;
+
+                d.Downed          = false;
+                d.Hp              = REVIVE_HP;
+                d.ReviveTicks     = 0;
+                d.InvulnUntilTick = _tick + 60;
+
+                helper.Revives++;
+                helper.Score += REVIVE_BONUS;
+                _scoreDirty = true;
+
+                AddEvent("revive", helper.Nickname, target: d.Nickname, x: d.X, y: d.Y);
+                Console.WriteLine($"[게임] {helper.Nickname} → {d.Nickname} 부활");
+
+                GameServer.Instance.Broadcast(new EventPacket
+                {
+                    Kind     = "revive",
+                    PlayerId = d.PlayerId,
+                    Nickname = d.Nickname,
+                    Message  = $"{helper.Nickname} 님이 {d.Nickname} 님을 살렸습니다! +{REVIVE_BONUS}",
+                });
+            }
+        }
+
+        // ═══════════════════════════════════════
+        // 9. 승패
+        // ═══════════════════════════════════════
+        private void CheckEnd(List<ClientSession> players)
+        {
+            List<ClientSession> inGame = players.FindAll(p => p.InGame);
+
+            if (inGame.Count == 0)               { EndGame(false, "모두 나갔습니다");   return; }
+            if (_coreHp <= 0)                    { EndGame(false, "코어가 파괴됐습니다"); return; }
+            if (inGame.TrueForAll(p => p.Downed)) { EndGame(false, "모두 쓰러졌습니다"); return; }
+
+            if (_phase == Phase.Fighting && _toSpawn == 0 && _enemies.Count == 0)
+                WaveClear(inGame);
+        }
+
+        /// <summary>
+        /// 게임 끝 — 순위를 정해 알리고, 결과는 저장 큐에 "넣기만" 합니다 (8주차)
+        ///   저장 큐 → MySQL(트랜잭션) → Redis(랭킹) → MongoDB(게임 로그)
+        /// </summary>
+        private void EndGame(bool win, string reason)
+        {
+            _phase        = Phase.Result;
+            _phaseEndTick = _tick + BREAK_SECONDS * TICKS_PER_SEC;
+
+            List<ClientSession> inGame = GameServer.Instance.GetSessions().FindAll(p => p.InGame && p.UdpEndPoint != null);
+
+            if (win)
+                foreach (var p in inGame) p.Score += WIN_BONUS;
+
+            inGame.Sort((a, b) =>
+                b.Score != a.Score ? b.Score.CompareTo(a.Score) :
+                b.Kills != a.Kills ? b.Kills.CompareTo(a.Kills) :
+                a.PlayerId.CompareTo(b.PlayerId));
+
+            var board = new StringBuilder();
+            for (int i = 0; i < inGame.Count; i++)
+            {
+                if (board.Length > 0) board.Append('|');
+                board.Append($"{i + 1},{inGame[i].Nickname},{inGame[i].Score},{inGame[i].Kills},{inGame[i].Revives}");
+            }
+
+            string result = win ? "WIN" : "LOSE";
+            AddEvent(win ? "win" : "lose", "", wave: _wave, coreHp: _coreHp);
+
+            Console.ForegroundColor = win ? ConsoleColor.Green : ConsoleColor.Yellow;
+            Console.WriteLine($"[게임] {_roundNo}번째 게임 {(win ? "승리" : "패배")} — {reason} · 웨이브 {_wave}/{WaveCount} · 코어 HP {_coreHp} · {inGame.Count}명" +
+                              (inGame.Count > 0 ? $" · 1위 {inGame[0].Nickname} {inGame[0].Score}점" : ""));
+            Console.ResetColor();
+
+            GameServer.Instance.Broadcast(new RoundEndPacket
+            {
+                RoundNo   = _roundNo,
+                Board     = board.ToString(),
+                NextInSec = BREAK_SECONDS,
+                Result    = result,
+                Wave      = _wave,
+                WaveCount = WaveCount,
+                Reason    = reason,
+            });
+
+            var record = new MatchRecord
+            {
+                RoundNo     = _roundNo,
+                StartedAt   = _gameStartedAt,
+                EndedAt     = DateTime.Now,
+                Result      = result,
+                WaveReached = _wave,
+                CoreHp      = _coreHp,
+                PlayerCount = inGame.Count,
+                Events      = _events,
+            };
+
+            var seen = new HashSet<int>();
+            for (int i = 0; i < inGame.Count; i++)
+            {
+                ClientSession s = inGame[i];
+                if (s.DbPlayerId == 0) continue;           // 손님은 저장하지 않음
+                if (!seen.Add(s.DbPlayerId)) continue;
+
+                record.Entries.Add(new MatchEntry
+                {
+                    PlayerId = s.DbPlayerId,
+                    Nickname = s.Nickname,
+                    Score    = s.Score,
+                    Ranking  = i + 1,
+                    Kills    = s.Kills,
+                    Revives  = s.Revives,
+                    Downs    = s.Downs,
+                });
+            }
+
+            if (record.Entries.Count > 0)
+            {
+                if (SlowDbDemo) BlockingSaveForDemo(record);
+                else
+                {
+                    _saveQueue.Enqueue(record);            // ✓ 넣고 바로 다음 틱으로
+                    Console.WriteLine($"[게임] {_roundNo}번째 게임 결과를 저장 큐에 넣었습니다 ({record.Entries.Count}명)");
+                }
+            }
+
+            _enemies.Clear();
+            _bullets.Clear();
+            _toSpawn = 0;
+            foreach (var p in GameServer.Instance.GetSessions()) p.InGame = false;
+            _scoreDirty = true;
+        }
+
+        /// <summary>--slowdb : 틱 안에서 저장을 기다리면 게임 전체가 멈추는 것을 보여 줍니다</summary>
+        private void BlockingSaveForDemo(MatchRecord record)
+        {
+            Console.ForegroundColor = ConsoleColor.Red;
+            Console.WriteLine("[게임] ✗ 틱 안에서 저장을 기다립니다 (--slowdb) — 게임이 멈춥니다");
+            Console.ResetColor();
+
+            var sw = Stopwatch.StartNew();
+            System.Threading.Thread.Sleep(2000);
+            try { MatchRepository.SaveAsync(record).GetAwaiter().GetResult(); }
+            catch (Exception ex) { Console.WriteLine($"[게임] 저장 실패 : {ex.Message}"); }
+
+            Console.ForegroundColor = ConsoleColor.Red;
+            Console.WriteLine($"[게임] ✗ 저장이 끝났습니다 — {sw.ElapsedMilliseconds}ms 동안 틱이 멈춰 있었습니다");
+            Console.ResetColor();
+        }
+
+        /// <summary>로그인 직후 — 게임 중이면 지금 웨이브를 알려 줍니다 (TCP)</summary>
+        public async Task SendRoundInfoAsync(ClientSession s)
+        {
+            if (!Active) return;
+
+            await s.SendAsync(new RoundStartPacket
+            {
+                RoundNo   = _roundNo,
+                Wave      = _wave,
+                WaveCount = WaveCount,
+                CoreMaxHp = CORE_MAX_HP,
+            });
+        }
+
+        // ═══════════════════════════════════════
+        // 게임 로그 (MongoDB 로 갑니다)
+        // ═══════════════════════════════════════
+        private void AddEvent(string type, string who, int? wave = null, string? enemy = null, int? points = null,
+                              int? x = null, int? y = null, int? coreHp = null, string? target = null)
+        {
+            if (_events.Count >= 5000) return;     // 문서가 끝없이 커지지 않게
+
+            _events.Add(new RoundEvent
+            {
+                T      = Math.Round((DateTime.Now - _gameStartedAt).TotalSeconds, 1),
+                Type   = type,
+                Who    = who,
+                Wave   = wave ?? _wave,
+                Enemy  = enemy,
+                Points = points,
+                X      = x,
+                Y      = y,
+                CoreHp = coreHp,
+                Target = target,
+            });
+        }
+
+        // ═══════════════════════════════════════
+        // 10. 보내기
+        // ═══════════════════════════════════════
+
+        /// <summary>점수판 (TCP) — "id,닉네임,점수|..."</summary>
+        private void BroadcastScore(List<ClientSession> players)
         {
             var sb = new StringBuilder();
-
-            foreach (var s in sessions)
+            foreach (var s in players)
             {
                 if (sb.Length > 0) sb.Append('|');
                 sb.Append($"{s.PlayerId},{s.Nickname},{s.Score}");
             }
-
             GameServer.Instance.Broadcast(new ScorePacket { Board = sb.ToString() });
-            return Task.CompletedTask;
         }
 
-        // ═══════════════════════════════════════
-        // 4. 알리기
-        //
-        //    ★ STATE 맨 앞에 AckSeq 가 붙습니다
-        //
-        //      STATE|152|id,닉,x,y|id,닉,x,y
-        //            ↑
-        //      받는 사람마다 다른 값
-        //
-        //    사람 목록은 모두에게 같지만 AckSeq 는 각자 다릅니다.
-        //    그래서 본문은 한 번만 만들고 앞머리만 바꿔 붙입니다.
-        // ═══════════════════════════════════════
-        private async Task BroadcastAsync(List<ClientSession> sessions)
+        /// <summary>
+        /// 매 틱 UDP 로 보내는 것
+        ///
+        ///   STATE|ack|id,닉,x,y,hp,쓰러짐,부활%,점수|...     ← ack 만 사람마다 다름
+        ///   GAME|단계|웨이브|총웨이브|코어HP|코어최대|남은적|남은초
+        ///   ENEMIES|id,x,y,종류,hp|...
+        ///   BULLETS|id,x,y,쏜사람|...
+        /// </summary>
+        private async Task BroadcastAsync(List<ClientSession> players)
         {
-            if (sessions.Count == 0) return;
+            if (players.Count == 0) return;
 
-            // 본문 : |id,닉네임,x,y|id,닉네임,x,y...
             var body = new StringBuilder();
-            bool any = false;
-
-            foreach (var s in sessions)
+            foreach (var s in players)
             {
-                if (s.UdpEndPoint == null) continue;
-                body.Append($"|{s.PlayerId},{s.Nickname},{s.X},{s.Y}");
-                any = true;
+                int revivePct = s.ReviveTicks * 100 / REVIVE_TICKS;
+                body.Append($"|{s.PlayerId},{s.Nickname},{s.X},{s.Y},{s.Hp},{(s.Downed ? 1 : 0)},{revivePct},{s.Score}");
             }
-
-            if (!any) return;
-
-            // ITEMS|아이템id,x,y,종류|...      (8주차 : 종류 추가 — 0 코인, 1 보석)
-            var items = new StringBuilder(UdpPacket.ITEMS);
-            foreach (var it in _items.Values)
-                items.Append($"|{it.Id},{it.X},{it.Y},{it.Type}");
-
             string bodyMsg = body.ToString();
-            string itemsMsg = items.ToString();
 
-            foreach (var s in sessions)
+            string gameMsg = $"{UdpPacket.GAME}|{(int)_phase}|{_wave}|{WaveCount}|{_coreHp}|{CORE_MAX_HP}|{_toSpawn + _enemies.Count}|{RemainSeconds}";
+
+            var enemies = new StringBuilder(UdpPacket.ENEMIES);
+            foreach (var e in _enemies.Values)
+                enemies.Append($"|{e.Id},{e.X},{e.Y},{e.Kind},{e.Hp}");
+            string enemiesMsg = enemies.ToString();
+
+            var bullets = new StringBuilder(UdpPacket.BULLETS);
+            foreach (var b in _bullets.Values)
+                bullets.Append($"|{b.Id},{b.X},{b.Y},{b.OwnerId}");
+            string bulletsMsg = bullets.ToString();
+
+            foreach (var s in players)
             {
                 if (s.UdpEndPoint == null) continue;
 
-                string stateMsg = $"{UdpPacket.STATE}|{s.AckSeq}{bodyMsg}";
-
-                await _udp.SendToAsync(s.UdpEndPoint, stateMsg);
-                await _udp.SendToAsync(s.UdpEndPoint, itemsMsg);
+                await _udp.SendToAsync(s.UdpEndPoint, $"{UdpPacket.STATE}|{s.AckSeq}{bodyMsg}");
+                await _udp.SendToAsync(s.UdpEndPoint, gameMsg);
+                await _udp.SendToAsync(s.UdpEndPoint, enemiesMsg);
+                await _udp.SendToAsync(s.UdpEndPoint, bulletsMsg);
             }
         }
     }

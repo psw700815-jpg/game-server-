@@ -90,7 +90,7 @@ namespace BattleArenaServer
                         long matchId = await MatchRepository.SaveAsync(m);
 
                         Console.ForegroundColor = ConsoleColor.Green;
-                        Console.WriteLine($"[저장] {m.RoundNo}판 → matches.id {matchId} ({m.Entries.Count}명)");
+                        Console.WriteLine($"[저장] {m.RoundNo}번째 게임 ({m.Result} · 웨이브 {m.WaveReached}) → matches.id {matchId} ({m.Entries.Count}명)");
                         Console.ResetColor();
 
                         Interlocked.Increment(ref _saved);
@@ -151,7 +151,7 @@ namespace BattleArenaServer
                 MatchLog log = MatchLog.From(m, matchId);
                 await MatchLogRepository.InsertAsync(log);
 
-                Console.WriteLine($"[로그] {m.RoundNo}판 → MongoDB (사건 {log.Events.Count}개 · _id {log.Id})");
+                Console.WriteLine($"[로그] {m.RoundNo}번째 게임 → MongoDB (사건 {log.Events.Count}개 · _id {log.Id})");
             }
             catch (NotImplementedException ex)
             {
@@ -210,9 +210,10 @@ namespace BattleArenaServer
                 {
                     if (e.PlayerId == 0) continue;
 
-                    bool newBest = await RankingCache.UpdateBestAsync(e.Nickname, e.Score);
-                    int? rank = await RankingCache.RankOfAsync(e.Nickname);
-                    double? best = await RedisCache.Db0.SortedSetScoreAsync(RankingCache.KEY, e.Nickname);
+                    bool newBest   = await RankingCache.UpdateBestAsync(e.Nickname, e.Score);   // 최고 점수 (더 크면 바꾸기)
+                    long killTotal = await RankingCache.AddKillsAsync(e.Nickname, e.Kills);    // 누적 처치 (ZINCRBY)
+                    int? rank      = await RankingCache.RankOfAsync(e.Nickname);
+                    double? best   = await RedisCache.Db0.SortedSetScoreAsync(RankingCache.KEY, e.Nickname);
 
                     if (log.Length > 0) log.Append(" · ");
                     log.Append($"{e.Nickname} {rank}위{(newBest ? "(새 기록)" : "")}");
@@ -223,12 +224,12 @@ namespace BattleArenaServer
                         _ = s.SendAsync(new ChatEchoPacket
                         {
                             Nickname = "랭킹",
-                            Message  = $"전체 {rank}위 (최고 {best}점{(newBest ? " · 새 기록!" : "")})",
+                            Message  = $"전체 {rank}위 (최고 {best}점{(newBest ? " · 새 기록!" : "")} · 누적 처치 {killTotal})",
                         });
                     }
                 }
 
-                Console.WriteLine($"[랭킹] {m.RoundNo}판 반영 — {log}");
+                Console.WriteLine($"[랭킹] {m.RoundNo}번째 게임 반영 — {log}");
             }
             catch (NotImplementedException ex)
             {

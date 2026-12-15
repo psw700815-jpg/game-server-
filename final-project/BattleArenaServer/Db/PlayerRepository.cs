@@ -15,7 +15,9 @@ namespace BattleArenaServer
         public int    Id          { get; set; }
         public string Nickname    { get; set; } = "";
         public int    BestScore   { get; set; }
+        public int    BestWave    { get; set; }
         public int    GamesPlayed { get; set; }
+        public int    Wins        { get; set; }
     }
 
     /// <summary>
@@ -117,14 +119,14 @@ namespace BattleArenaServer
             {
                 // ✗ 시연용 구멍 : 사용자가 보낸 글자가 SQL 의 일부가 됩니다
                 cmd = new MySqlCommand(
-                    "SELECT id, nickname, best_score, games_played " +
+                    "SELECT id, nickname, best_score, games_played, best_wave, wins " +
                     "FROM players WHERE nickname = '" + nickname + "'", conn);
             }
             else
             {
                 // ✓ 파라미터 : 사용자가 보낸 글자는 끝까지 "값" 입니다
                 cmd = new MySqlCommand(
-                    "SELECT id, nickname, best_score, games_played " +
+                    "SELECT id, nickname, best_score, games_played, best_wave, wins " +
                     "FROM players WHERE nickname = @nick", conn);
                 cmd.Parameters.AddWithValue("@nick", nickname);
             }
@@ -142,6 +144,8 @@ namespace BattleArenaServer
                     Nickname    = reader.GetString(1),    // nickname     VARCHAR(20)
                     BestScore   = reader.GetInt32(2),     // best_score   INT
                     GamesPlayed = reader.GetInt32(3),     // games_played INT
+                    BestWave    = reader.GetInt32(4),     // best_wave    INT
+                    Wins        = reader.GetInt32(5),     // wins         INT
                 };
             }
         }

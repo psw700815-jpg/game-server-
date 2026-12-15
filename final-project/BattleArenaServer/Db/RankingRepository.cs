@@ -18,7 +18,7 @@ namespace BattleArenaServer
     ///  예제 I 3번(여러 줄 읽기)과 같은 모양입니다.
     ///  ★ 9주차 정정 : best_score 인덱스(idx_best_score)만으로는 이 쿼리가 인덱스를 못 씁니다.
     ///    DESC 와 ASC(id) 가 섞여 있어서 전체를 읽어 정렬합니다 (10만 명에서 약 22ms).
-    ///    00_setup.sql 의 idx_rank (best_score DESC, id) 가 있어야 10줄만 읽습니다 (약 0.3ms).
+    ///    sql/schema.sql 의 idx_rank (best_score DESC, id) 가 있어야 10줄만 읽습니다 (약 0.3ms).
     /// ═══════════════════════════════════════════════
     /// </summary>
     public static class RankingRepository
@@ -28,13 +28,16 @@ namespace BattleArenaServer
             public string Nickname    { get; set; } = "";
             public int    BestScore   { get; set; }
             public int    GamesPlayed { get; set; }
+            public int    BestWave    { get; set; }
+            public int    Wins        { get; set; }
         }
 
         /// <summary>[9주차] Redis 다시 채우기용 — 한 판이라도 한 사람의 최고 점수</summary>
         public class ScoreRow
         {
-            public string Nickname  { get; set; } = "";
-            public int    BestScore { get; set; }
+            public string Nickname   { get; set; } = "";
+            public int    BestScore  { get; set; }
+            public long   TotalKills { get; set; }
         }
 
         /// <summary>
@@ -50,7 +53,7 @@ namespace BattleArenaServer
 
             await using MySqlConnection conn = await Db.OpenAsync();
             await using var cmd = new MySqlCommand(
-                "SELECT nickname, best_score FROM players WHERE games_played > 0", conn);
+                "SELECT nickname, best_score, total_kills FROM players WHERE games_played > 0", conn);
 
             await using MySqlDataReader reader = await cmd.ExecuteReaderAsync();
             while (await reader.ReadAsync())
@@ -58,7 +61,8 @@ namespace BattleArenaServer
                 list.Add(new ScoreRow
                 {
                     Nickname  = reader.GetString(0),
-                    BestScore = reader.GetInt32(1),
+                    BestScore  = reader.GetInt32(1),
+                    TotalKills = reader.GetInt64(2),
                 });
             }
             return list;
@@ -76,7 +80,7 @@ namespace BattleArenaServer
 
             await using MySqlConnection conn = await Db.OpenAsync();
             await using var cmd = new MySqlCommand(
-                "SELECT nickname, best_score, games_played " +
+                "SELECT nickname, best_score, games_played, best_wave, wins " +
                 "FROM players ORDER BY best_score DESC, id LIMIT @n", conn);
             cmd.Parameters.AddWithValue("@n", n);
 
@@ -88,6 +92,8 @@ namespace BattleArenaServer
                     Nickname    = reader.GetString(0),
                     BestScore   = reader.GetInt32(1),
                     GamesPlayed = reader.GetInt32(2),
+                    BestWave    = reader.GetInt32(3),
+                    Wins        = reader.GetInt32(4),
                 });
             }
 

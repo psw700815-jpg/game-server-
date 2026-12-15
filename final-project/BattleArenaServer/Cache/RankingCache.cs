@@ -12,7 +12,7 @@ namespace BattleArenaServer
     ///
     ///  ── 키 하나에 전체 랭킹 ──
     ///
-    ///    키      ba:rank:best          (게임:용도:종류 — 콜론으로 나누는 게 관례)
+    ///    키      ba:final:best          (게임:용도:종류 — 콜론으로 나누는 게 관례)
     ///    멤버    닉네임                 (이 게임은 닉네임 = 계정, 바뀌지 않음)
     ///    점수    최고 점수
     ///
@@ -23,11 +23,11 @@ namespace BattleArenaServer
     ///
     ///    Redis 명령                              C#
     ///    ─────────────────────────────────────   ──────────────────────────────────────────
-    ///    ZADD ba:rank:best 23 홍길동             SortedSetAddAsync(키, 닉, 점수)
-    ///    ZREVRANGE ba:rank:best 0 9 WITHSCORES   SortedSetRangeByRankWithScoresAsync(키, 0, 9, Order.Descending)
-    ///    ZREVRANK ba:rank:best 홍길동            SortedSetRankAsync(키, 닉, Order.Descending)
-    ///    ZSCORE ba:rank:best 홍길동              SortedSetScoreAsync(키, 닉)
-    ///    ZCARD ba:rank:best                      SortedSetLengthAsync(키)
+    ///    ZADD ba:final:best 23 홍길동             SortedSetAddAsync(키, 닉, 점수)
+    ///    ZREVRANGE ba:final:best 0 9 WITHSCORES   SortedSetRangeByRankWithScoresAsync(키, 0, 9, Order.Descending)
+    ///    ZREVRANK ba:final:best 홍길동            SortedSetRankAsync(키, 닉, Order.Descending)
+    ///    ZSCORE ba:final:best 홍길동              SortedSetScoreAsync(키, 닉)
+    ///    ZCARD ba:final:best                      SortedSetLengthAsync(키)
     ///
     ///  ── 원본은 MySQL ──
     ///
@@ -37,7 +37,15 @@ namespace BattleArenaServer
     /// </summary>
     public static class RankingCache
     {
-        public const string KEY = "ba:rank:best";
+        public const string KEY = "ba:final:best";
+
+        /// <summary>
+        /// [기말] 누적 처치 랭킹 — 게임이 끝날 때마다 처치 수를 더합니다
+        ///
+        ///   최고 점수(KEY)는 "더 크면 바꾸기", 누적 처치는 "더하기" 입니다.
+        ///   ZINCRBY 는 명령 하나라서 두 게임 결과가 동시에 와도 안 꼬입니다 (INCR 과 같은 이야기).
+        /// </summary>
+        public const string KILLS_KEY = "ba:final:kills";
 
         public class Entry
         {
@@ -65,8 +73,8 @@ namespace BattleArenaServer
             // ═══════════════════════════════════════
             // [9주차 TODO 2 · 완성] 최고 점수 갱신
             //
-            //   Redis   ZSCORE ba:rank:best 닉네임          → 지금 점수 (없으면 nil)
-            //           (더 크면) ZADD ba:rank:best 점수 닉네임
+            //   Redis   ZSCORE ba:final:best 닉네임          → 지금 점수 (없으면 nil)
+            //           (더 크면) ZADD ba:final:best 점수 닉네임
             //
             //   C#      double? now = await RedisCache.Db0.SortedSetScoreAsync(KEY, nickname);
             //           if (now == null || score > now.Value)
@@ -95,7 +103,7 @@ namespace BattleArenaServer
             // ═══════════════════════════════════════
             // [9주차 TODO 3 · 완성] TOP N
             //
-            //   Redis   ZREVRANGE ba:rank:best 0 (n-1) WITHSCORES
+            //   Redis   ZREVRANGE ba:final:best 0 (n-1) WITHSCORES
             //   C#      SortedSetRangeByRankWithScoresAsync(KEY, 0, n - 1, Order.Descending)
             //
             //   돌려받는 것 : SortedSetEntry[]   — e.Element (멤버, RedisValue) · e.Score (double)
@@ -131,7 +139,7 @@ namespace BattleArenaServer
             // ═══════════════════════════════════════
             // [9주차 TODO 4 · 완성] 내 순위
             //
-            //   Redis   ZREVRANK ba:rank:best 닉네임
+            //   Redis   ZREVRANK ba:final:best 닉네임
             //   C#      long? r = await SortedSetRankAsync(KEY, nickname, Order.Descending);
             //
             //   r 이 null 이면 null, 아니면 (int)r + 1
@@ -143,6 +151,25 @@ namespace BattleArenaServer
         /// <summary>랭킹에 몇 명 있나</summary>
         public static async Task<long> CountAsync()
             => await RedisCache.Db0.SortedSetLengthAsync(KEY);
+
+        /// <summary>[기말] 누적 처치 더하기 — ZINCRBY ba:final:kills 처치수 닉네임 → 더한 뒤 값</summary>
+        public static async Task<long> AddKillsAsync(string nickname, int kills)
+        {
+            double total = await RedisCache.Db0.SortedSetIncrementAsync(KILLS_KEY, nickname, kills);
+            return (long)total;
+        }
+
+        /// <summary>[기말] 누적 처치 TOP n — ZREVRANGE ba:final:kills 0 (n-1) WITHSCORES</summary>
+        public static async Task<List<Entry>> TopKillsAsync(int n)
+        {
+            SortedSetEntry[] rows = await RedisCache.Db0.SortedSetRangeByRankWithScoresAsync(
+                KILLS_KEY, 0, n - 1, Order.Descending);
+
+            var list = new List<Entry>();
+            for (int i = 0; i < rows.Length; i++)
+                list.Add(new Entry { Rank = i + 1, Nickname = rows[i].Element.ToString(), Score = (int)rows[i].Score });
+            return list;
+        }
 
         /// <summary>
         /// MySQL 에서 다시 채우기 — Redis 가 비어 있을 때 (처음 켰을 때, 재시작했을 때)
@@ -166,19 +193,27 @@ namespace BattleArenaServer
             // ═══════════════════════════════════════
             IDatabase db = RedisCache.Db0;
             await db.KeyDeleteAsync(KEY);
+            await db.KeyDeleteAsync(KILLS_KEY);
 
             var batch = new List<SortedSetEntry>(1000);
+            var kills = new List<SortedSetEntry>(1000);
             foreach (var row in rows)
             {
                 batch.Add(new SortedSetEntry(row.Nickname, row.BestScore));
+                kills.Add(new SortedSetEntry(row.Nickname, row.TotalKills));
                 if (batch.Count == 1000)
                 {
                     await db.SortedSetAddAsync(KEY, batch.ToArray());
+                    await db.SortedSetAddAsync(KILLS_KEY, kills.ToArray());
                     batch.Clear();
+                    kills.Clear();
                 }
             }
             if (batch.Count > 0)
+            {
                 await db.SortedSetAddAsync(KEY, batch.ToArray());
+                await db.SortedSetAddAsync(KILLS_KEY, kills.ToArray());
+            }
 
             return rows.Count;
         }

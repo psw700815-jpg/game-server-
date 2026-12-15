@@ -7,44 +7,36 @@ using System.Threading.Tasks;
 
 namespace BattleArenaServer
 {
-    /// <summary>
-    /// 클라이언트가 보낸 조작 하나
-    ///
-    /// 좌표가 아니라 방향입니다.
-    /// 좌표는 서버가 계산합니다. (GameLoop.ProcessInputs)
-    /// </summary>
-    public struct InputCommand
+    /// <summary>입력 종류</summary>
+    public enum InputKind
     {
-        public int      PlayerId;
-        public int      Seq;
-        public int      Dx;
-        public int      Dy;
-        public EndPoint From;      // 실제로 패킷이 날아온 주소
+        Move = 0,   // MOVE|id|seq|dx|dy
+        Fire = 1,   // FIRE|id|seq|dx|dy   (dx, dy = 조준 방향)
     }
 
     /// <summary>
-    /// ═══════════════════════════════════════════════
-    ///  UDP 입출력 담당
+    /// UDP 로 받은 입력 하나
     ///
-    ///  ★ 5주차와 달라진 점
+    /// 받은 그대로 큐에 넣고, 판정은 GameLoop 가 틱 안에서 합니다.
+    /// 여기서는 "모양이 맞는지" 만 봅니다. 믿어도 되는지는 GameLoop 가 봅니다.
+    /// </summary>
+    public struct InputCommand
+    {
+        public InputKind Kind;
+        public int       PlayerId;
+        public int       Seq;
+        public int       Dx;
+        public int       Dy;
+        public EndPoint  From;      // 실제로 패킷이 날아온 주소
+    }
+
+    /// <summary>
+    /// UDP 입출력 담당 (포트 7778)
     ///
-    ///    5주차 : 받자마자 그 자리에서 위치를 바꿨습니다
-    ///    6주차 : 받으면 큐에 넣기만 합니다
+    ///   받기   MOVE · FIRE 를 파싱해서 Inputs 큐에 넣기만 합니다
+    ///   보내기 GameLoop 가 만든 STATE · GAME · ENEMIES · BULLETS 를 보냅니다
     ///
-    ///    판정은 전부 GameLoop 의 틱 안에서 합니다.
-    ///    받는 쪽과 판정하는 쪽을 떼어놓으면
-    ///    "여러 패킷이 동시에 들어와서 꼬이는" 문제가 없어집니다.
-    ///
-    ///  ★ 속도핵을 막는 코드가 여기 없다는 점을 봐두세요
-    ///
-    ///    받는 쪽에서 "너무 빨리 보내네" 를 세는 방법도 있습니다.
-    ///    그런데 네트워크가 잠깐 끊겼다 돌아온 사람은
-    ///    그동안의 입력이 한꺼번에 도착합니다. 정상인데 차단됩니다.
-    ///
-    ///    그래서 받는 쪽을 조이지 않습니다.
-    ///    쓰는 쪽이 자기 속도로 꺼내 씁니다.
-    ///    → GameLoop.StepPlayers()
-    /// ═══════════════════════════════════════════════
+    /// 받는 쪽(UdpServer)과 판정하는 쪽(GameLoop)을 떼어 놓은 구조는 6주차 그대로입니다.
     /// </summary>
     public class UdpServer
     {
@@ -52,35 +44,29 @@ namespace BattleArenaServer
 
         private Socket _socket = null!;
 
-        /// <summary>수신 루프가 넣고, 틱 루프가 꺼내 갑니다</summary>
         public readonly ConcurrentQueue<InputCommand> Inputs = new ConcurrentQueue<InputCommand>();
+
+        /// <summary>모양이 틀려서 큐에도 못 들어간 패킷 수</summary>
+        public long Malformed;
 
         public Task StartAsync()
         {
-            _socket = new Socket(
-                AddressFamily.InterNetwork,
-                SocketType.Dgram,
-                ProtocolType.Udp);
-
+            _socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
             _socket.Bind(new IPEndPoint(IPAddress.Any, UDP_PORT));
 
-            // 클라이언트가 꺼졌을 때 Windows 가 돌려주는 ICMP 를 무시합니다
+            // Windows : 상대가 꺼져 있을 때 오는 ICMP 때문에 수신이 멈추는 것 막기
             try
             {
-                _socket.IOControl((IOControlCode)(-1744830452),
-                                  new byte[] { 0, 0, 0, 0 }, null);
+                _socket.IOControl((IOControlCode)(-1744830452), new byte[] { 0, 0, 0, 0 }, null);
             }
             catch { }
 
-            Console.WriteLine($"[UDP] 포트 {UDP_PORT}번에서 조작을 기다립니다");
+            Console.WriteLine($"[UDP] 포트 {UDP_PORT}번에서 조작(MOVE · FIRE)을 기다립니다");
 
             _ = ReceiveLoopAsync();
             return Task.CompletedTask;
         }
 
-        // ═══════════════════════════════════════
-        // 수신 — 큐에 넣기만 합니다
-        // ═══════════════════════════════════════
         private async Task ReceiveLoopAsync()
         {
             byte[] buffer = new byte[1024];
@@ -90,17 +76,13 @@ namespace BattleArenaServer
             {
                 try
                 {
-                    var r = await _socket.ReceiveFromAsync(
-                        new ArraySegment<byte>(buffer), SocketFlags.None, from);
-
+                    var r = await _socket.ReceiveFromAsync(new ArraySegment<byte>(buffer), SocketFlags.None, from);
                     string msg = Encoding.UTF8.GetString(buffer, 0, r.ReceivedBytes);
-
                     Enqueue(msg, r.RemoteEndPoint);
                 }
-                catch (SocketException se)
-                    when (se.SocketErrorCode == SocketError.ConnectionReset)
+                catch (SocketException se) when (se.SocketErrorCode == SocketError.ConnectionReset)
                 {
-                    // 클라이언트 하나가 꺼진 것일 뿐입니다
+                    // 클라이언트 하나가 꺼진 것뿐 — 계속 받습니다
                 }
                 catch (Exception ex)
                 {
@@ -110,22 +92,29 @@ namespace BattleArenaServer
             }
         }
 
-        /// <summary>MOVE|플레이어ID|시퀀스|DX|DY</summary>
+        /// <summary>MOVE|id|seq|dx|dy · FIRE|id|seq|dx|dy</summary>
         private void Enqueue(string msg, EndPoint from)
         {
             string[] parts = msg.Split('|');
-            if (parts.Length < 5) return;
-            if (parts[0] != UdpPacket.MOVE) return;
+            if (parts.Length != 5) { Malformed++; return; }
 
-            if (!int.TryParse(parts[1], out int playerId)) return;
-            if (!int.TryParse(parts[2], out int seq))      return;
-            if (!int.TryParse(parts[3], out int dx))       return;
-            if (!int.TryParse(parts[4], out int dy))       return;
+            InputKind kind;
+            if      (parts[0] == UdpPacket.MOVE) kind = InputKind.Move;
+            else if (parts[0] == UdpPacket.FIRE) kind = InputKind.Fire;
+            else { Malformed++; return; }
 
-            // 여기서는 아무것도 판단하지 않습니다.
-            // 보낸 주소를 같이 담아서 틱 루프로 넘길 뿐입니다.
+            if (!int.TryParse(parts[1], out int playerId) ||
+                !int.TryParse(parts[2], out int seq)      ||
+                !int.TryParse(parts[3], out int dx)       ||
+                !int.TryParse(parts[4], out int dy))
+            {
+                Malformed++;
+                return;
+            }
+
             Inputs.Enqueue(new InputCommand
             {
+                Kind     = kind,
                 PlayerId = playerId,
                 Seq      = seq,
                 Dx       = dx,
@@ -134,9 +123,6 @@ namespace BattleArenaServer
             });
         }
 
-        // ═══════════════════════════════════════
-        // 송신
-        // ═══════════════════════════════════════
         public async Task SendToAsync(EndPoint to, string msg)
         {
             try
@@ -146,7 +132,7 @@ namespace BattleArenaServer
             }
             catch
             {
-                // UDP 는 실패해도 넘어갑니다. 다음 틱에 또 보냅니다.
+                // UDP 는 실패해도 넘어갑니다. 다음 틱에 최신 상태가 또 갑니다.
             }
         }
     }

@@ -25,7 +25,7 @@ namespace BattleArenaServer
     /// </summary>
     public static class MongoStore
     {
-        public const string DB_NAME   = "battlearena";
+        public const string DB_NAME   = "battlearena_final";
         public const string LOGS_NAME = "match_logs";
 
 #pragma warning disable CS0649   // TODO 1 을 채우면 _db 에 값이 들어갑니다
@@ -58,7 +58,7 @@ namespace BattleArenaServer
                 //   3. ping 명령으로 진짜 붙는지 확인
                 //        await db.RunCommandAsync<BsonDocument>(new BsonDocument("ping", 1));
                 //      MySQL 의 SELECT VERSION() · Redis 의 PING 과 같은 역할
-                //   4. "[Mongo] 연결 성공 — battlearena" 출력하고 _db 에 저장
+                //   4. "[Mongo] 연결 성공 — battlearena_final" 출력하고 _db 에 저장
                 //
                 //   ★ 서버가 꺼져 있으면 serverSelectionTimeoutMS(3초) 뒤에 TimeoutException
                 // ═══════════════════════════════════════

@@ -177,11 +177,20 @@ namespace BattleArenaServer
                     $"입력 {_gameLoop.InputCount,7} | " +
                     $"거부 {_gameLoop.RejectCount,6} | " +
                     $"폐기 {_gameLoop.DropCount,6} | " +
-                    $"아이템 {_gameLoop.ItemCount,2} | " +
-                    $"{_gameLoop.RoundNo}판 {(_gameLoop.InRound ? "진행" : "휴식")} {_gameLoop.RemainSeconds,2}s | " +
+                    $"사격 {_gameLoop.Shots,5} 차단 {_gameLoop.FireBlocked,4} | " +
+                    $"{_gameLoop.RoundNo}게임 웨이브 {_gameLoop.Wave} {PhaseName(_gameLoop.CurrentPhase)} | " +
+                    $"코어 {_gameLoop.CoreHp,2} 적 {_gameLoop.EnemyCount,2} 총알 {_gameLoop.BulletCount,2} | " +
                     $"저장 {_saveQueue.Saved} 실패 {_saveQueue.Failed} 대기 {_saveQueue.Pending}");
             }
         }
+
+        private static string PhaseName(Phase p) => p switch
+        {
+            Phase.Waiting  => "대기",
+            Phase.Prepare  => "준비",
+            Phase.Fighting => "전투",
+            _              => "결과",
+        };
 
         // ═══════════════════════════════════════
         // [8주차] 서버 콘솔 명령
@@ -232,7 +241,7 @@ namespace BattleArenaServer
 
                     case "who":
                         foreach (var s in GetSessions())
-                            Console.WriteLine($"  접속번호 {s.PlayerId,3} · DB id {s.DbPlayerId,4} · {s.Nickname} · {s.Score}점");
+                            Console.WriteLine($"  접속번호 {s.PlayerId,3} · DB id {s.DbPlayerId,4} · {s.Nickname} · ({s.X},{s.Y}) · HP {s.Hp}{(s.Downed ? " 쓰러짐" : "")} · {s.Score}점 · 처치 {s.Kills}");
                         break;
 
                     case "":
@@ -259,7 +268,7 @@ namespace BattleArenaServer
                 {
                     var me = log.Players.Find(p => p.Nickname == nickname);
                     if (me == null) continue;
-                    Console.WriteLine($"  판번호 {log.MatchId,4} · {log.EndedAt.ToLocalTime():MM-dd HH:mm} · {me.Ranking}위/{log.Players.Count}명 · {me.Score,3}점 · 코인 {me.Coins} · 보석 {me.Gems} · 사건 {log.Events.Count}개");
+                    Console.WriteLine($"  판번호 {log.MatchId,4} · {log.EndedAt.ToLocalTime():MM-dd HH:mm} · {(log.Result == "WIN" ? "승리" : "패배")} 웨이브 {log.WaveReached} · {me.Ranking}위/{log.Players.Count}명 · {me.Score,3}점 · 처치 {me.Kills} · 부활 {me.Revives} · 사건 {log.Events.Count}개");
                 }
                 if (logs.Count == 0) Console.WriteLine("  판 기록이 없습니다.");
             }
@@ -275,18 +284,25 @@ namespace BattleArenaServer
                 MatchLog? log = await MatchLogRepository.FindByMatchIdAsync(matchId);
                 if (log == null) { Console.WriteLine($"  판번호 {matchId} 의 로그가 없습니다."); return; }
 
-                Console.WriteLine($"  ── 판번호 {log.MatchId} ({log.RoundNo}판) · {log.StartedAt.ToLocalTime():HH:mm:ss} ~ {log.EndedAt.ToLocalTime():HH:mm:ss} ──");
+                Console.WriteLine($"  ── 판번호 {log.MatchId} ({log.RoundNo}번째 게임 · {log.Result} · 웨이브 {log.WaveReached}) · {log.StartedAt.ToLocalTime():HH:mm:ss} ~ {log.EndedAt.ToLocalTime():HH:mm:ss} ──");
                 foreach (var e in log.Events)
                 {
                     string what = e.Type switch
                     {
-                        "pickup" => $"{e.Who} 이(가) {(e.Item == "gem" ? "보석" : "코인")} 획득 +{e.Points} ({e.X},{e.Y})",
-                        "lead"   => $"★ {e.Who} 선두! ({e.Score}점)",
-                        _        => $"{e.Type} {e.Who}",
+                        "wave_start" => $"── 웨이브 {e.Wave} 시작 ──",
+                        "wave_clear" => $"── 웨이브 {e.Wave} 클리어 ──",
+                        "kill"       => $"{e.Who} → {e.Enemy} 처치 +{e.Points} ({e.X},{e.Y})",
+                        "core_hit"   => $"코어 피격 ({e.Enemy}) → 코어 HP {e.CoreHp}",
+                        "down"       => $"✖ {e.Who} 쓰러짐 ({e.X},{e.Y})",
+                        "revive"     => $"♥ {e.Who} → {e.Target} 부활",
+                        "join"       => $"{e.Who} 중간 참가",
+                        "win"        => "★ 승리",
+                        "lose"       => $"패배 (코어 HP {e.CoreHp})",
+                        _            => $"{e.Type} {e.Who}",
                     };
                     Console.WriteLine($"  {e.T,5:0.0}s  {what}");
                 }
-                Console.WriteLine("  결과 : " + string.Join(" · ", log.Players.ConvertAll(p => $"{p.Ranking}위 {p.Nickname} {p.Score}점")));
+                Console.WriteLine("  결과 : " + string.Join(" · ", log.Players.ConvertAll(p => $"{p.Ranking}위 {p.Nickname} {p.Score}점 (처치 {p.Kills} · 부활 {p.Revives} · 쓰러짐 {p.Downs})")));
             }
             catch (NotImplementedException ex) { Console.WriteLine($"  {ex.Message} 가 비어 있습니다."); }
             catch (Exception ex) { Console.WriteLine($"  읽지 못했습니다 : {ex.GetType().Name}"); }
@@ -309,9 +325,14 @@ namespace BattleArenaServer
                 long total = await RankingCache.CountAsync();
                 sw.Stop();
 
-                Console.WriteLine($"  ── 랭킹 TOP 10 (Redis · {total}명 중 · {sw.Elapsed.TotalMilliseconds:0.0}ms) ──");
+                Console.WriteLine($"  ── 최고 점수 TOP 10 (Redis · {total}명 중 · {sw.Elapsed.TotalMilliseconds:0.0}ms) ──");
                 foreach (var e in top)
                     Console.WriteLine($"  {e.Rank,2}위  {e.Nickname,-10} {e.Score,4}점");
+
+                var kills = await RankingCache.TopKillsAsync(5);
+                Console.WriteLine("  ── 누적 처치 TOP 5 (Redis) ──");
+                foreach (var e in kills)
+                    Console.WriteLine($"  {e.Rank,2}위  {e.Nickname,-10} {e.Score,4}마리");
             }
             catch (NotImplementedException ex)
             {
@@ -360,7 +381,7 @@ namespace BattleArenaServer
 
                 Console.WriteLine($"  ── 랭킹 TOP 10 (MySQL · {sw.Elapsed.TotalMilliseconds:0.0}ms) ──");
                 for (int i = 0; i < top.Count; i++)
-                    Console.WriteLine($"  {i + 1,2}위  {top[i].Nickname,-10} {top[i].BestScore,4}점  ({top[i].GamesPlayed}판)");
+                    Console.WriteLine($"  {i + 1,2}위  {top[i].Nickname,-10} {top[i].BestScore,4}점  최고 웨이브 {top[i].BestWave} · {top[i].GamesPlayed}판 {top[i].Wins}승");
             }
             catch (Exception ex)
             {
@@ -434,10 +455,10 @@ namespace BattleArenaServer
 
             Console.ForegroundColor = ConsoleColor.Cyan;
             Console.WriteLine("╔════════════════════════════════════╗");
-            Console.WriteLine("║      배틀아레나 게임 서버            ║");
-            Console.WriteLine("║      동양게임즈 서버개발팀           ║");
+            Console.WriteLine("║   배틀아레나 — 코어 디펜스 (협동)    ║");
+            Console.WriteLine("║   기말 프로젝트 · 22220311 박성원    ║");
             Console.WriteLine("╠════════════════════════════════════╣");
-            Console.WriteLine("║  TICKET-061  판 기록이 남는다       ║");
+            Console.WriteLine("║  TICKET-100  최종 출시 심사          ║");
             Console.WriteLine("║  TCP 7777 (로그인) + UDP 7778 (조작) ║");
             Console.WriteLine("╚════════════════════════════════════╝");
             Console.ResetColor();
@@ -447,8 +468,8 @@ namespace BattleArenaServer
                 Console.ForegroundColor = ConsoleColor.Red;
                 Console.WriteLine();
                 Console.WriteLine("  ★★  방어 OFF 모드로 실행 중입니다 (--nodefense)  ★★");
-                Console.WriteLine("      입력 버퍼 상한 · 걸음 쿨타임이 꺼져 있습니다.");
-                Console.WriteLine("      예제 G 6번(속도핵)이 뚫립니다. 시연용입니다.");
+                Console.WriteLine("      입력 버퍼 상한 · 걸음 쿨타임 · 사격 쿨타임이 꺼져 있습니다.");
+                Console.WriteLine("      속도핵 · 연사핵이 뚫립니다 (BotClient --cheat). 시연용입니다.");
                 Console.ResetColor();
             }
 
@@ -466,7 +487,7 @@ namespace BattleArenaServer
                 Console.ForegroundColor = ConsoleColor.Red;
                 Console.WriteLine();
                 Console.WriteLine("  ★★  판 저장을 틱 안에서 기다리는 모드입니다 (--slowdb)  ★★");
-                Console.WriteLine("      판이 끝날 때마다 게임 전체가 멈춥니다. 시연용입니다.");
+                Console.WriteLine("      게임이 끝날 때마다 틱 전체가 멈춥니다. 시연용입니다.");
                 Console.ResetColor();
             }
 
@@ -484,7 +505,8 @@ namespace BattleArenaServer
             //   8주차 추가
             //     --unsafesql   로그인 SQL 을 문자열로 붙임   (예제 G 7번 시연)
             //     --slowdb      판 저장을 틱 안에서 기다림    (저장 큐가 왜 필요한지 시연)
-            //     --round 15    한 판을 15초로                (저장 확인을 빨리 하고 싶을 때)
+            //   기말 추가
+            //     --waves 2     웨이브 2개로 끝 (저장 · 랭킹 확인을 빨리 하고 싶을 때)
             for (int i = 0; i < args.Length; i++)
             {
                 string a = args[i];
@@ -495,9 +517,9 @@ namespace BattleArenaServer
                     PlayerRepository.UnsafeSql = true;
                 else if (a == "--slowdb")
                     GameLoop.SlowDbDemo = true;
-                else if (a == "--round" && i + 1 < args.Length && int.TryParse(args[i + 1], out int sec) && sec >= 5)
+                else if (a == "--waves" && i + 1 < args.Length && int.TryParse(args[i + 1], out int waves) && waves >= 1 && waves <= 20)
                 {
-                    GameLoop.RoundSeconds = sec;
+                    GameLoop.WaveCount = waves;
                     i++;
                 }
             }
