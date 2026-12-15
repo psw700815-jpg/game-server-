@@ -15,6 +15,7 @@ namespace BotClient
     ///    4. 연사핵        FIRE 를 초당 100번        → 사격 쿨타임 + 동시 총알 4발
     ///    5. 이상한 방향   FIRE 에 DX=5             → 8방향 검사
     ///    6. SQL 인젝션    닉네임 ' OR 1=1 #          → 파라미터(@nick)
+    ///    7. 없는 아이템   파워업 없이 USE 를 연타    → 서버의 보유 기록(HeldItem)만 믿기
     ///
     ///  서버를 --nodefense 로 켜면 3 · 4 번이 "뚫림" 으로 바뀝니다.
     /// ═══════════════════════════════════════════════
@@ -52,6 +53,7 @@ namespace BotClient
             await RapidFireAsync(attacker);
             await BadDirectionAsync(attacker);
             await SqlInjectionAsync();
+            await FakeItemUseAsync(attacker, victim);
 
             Console.WriteLine();
             Console.WriteLine($"  결과 : 차단 {_pass} · 뚫림 {_fail}");
@@ -201,6 +203,26 @@ namespace BotClient
                 await Task.Delay(Bot.MOVE_MS + 20);
             }
             await Task.Delay(300);
+        }
+
+        // ── 7 ──
+        private static async Task FakeItemUseAsync(Bot a, Bot victim)
+        {
+            Console.WriteLine("  [7] 없는 아이템 — 파워업 없이 USE(나에게 · 팀에게) 를 20번 보냅니다");
+            PlayerView? me = a.Me();
+            if (me == null || me.Value.Item >= 0)
+            {
+                Console.WriteLine("      → 판정 불가 : 공격자가 진짜 파워업을 들고 있습니다.");
+                return;
+            }
+            for (int i = 0; i < 20; i++) { await a.UseAsync(i % 2 == 1); await Task.Delay(20); }
+            await Task.Delay(200);
+
+            PlayerView? m = a.Me(), v = victim.Me();
+            int shield = (m?.Shield ?? 0) + (v?.Shield ?? 0);
+            int multi  = (m?.MultiSec ?? 0) + (v?.MultiSec ?? 0);
+            Console.WriteLine($"      공격자 보호막 {m?.Shield ?? 0} · 멀티샷 {m?.MultiSec ?? 0}초 / 피해자 보호막 {v?.Shield ?? 0} · 멀티샷 {v?.MultiSec ?? 0}초");
+            Judge(shield == 0 && multi == 0, "서버가 들고 있다고 기록한 아이템만 쓸 수 있습니다.", "없는 아이템의 효과가 생겼습니다.");
         }
 
         private static void Judge(bool blocked, string ok, string bad)

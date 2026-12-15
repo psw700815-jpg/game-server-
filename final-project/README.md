@@ -20,9 +20,21 @@
 | 적 | 슬라임(HP 2 · 보통) · 러너(HP 1 · 빠름 · 2웨이브부터) · 브루트(HP 6 · 느림 · 코어 -3 · 3웨이브부터) |
 | 공격 | 8방향 사격. 총알·명중·처치는 **전부 서버가 판정** |
 | 협동 | 적과 부딪히면 HP -1 → HP 0 이면 **쓰러짐**. 동료가 **옆 칸에 3초** 서 있으면 부활 (부활시킨 사람 +15점) |
+| 협동 콤보 | **2명 이상이 같은 적을 맞혀** 잡으면 맞힌 사람 모두 **+10점** · 그 자리에 **파워업** 이 떨어짐 (브루트를 잡아도 떨어짐) |
+| 파워업 (자원 공유) | 그 칸에 들어가면 자동으로 주움 (한 번에 1개). **Q = 나에게(SELF)** 세게 · **E = 팀에게(TEAM)** 살아 있는 모두에게 조금씩 (나 말고 받은 사람 1명당 +5점) |
 | 승리 | 웨이브 5개를 모두 막으면 승리 (+50점씩) |
 | 패배 | 코어 파괴 · 전원 쓰러짐 · 전원 퇴장 |
-| 점수 | 처치 (슬라임 10 · 러너 15 · 브루트 40) · 웨이브 클리어 +20 · 부활 +15 · 승리 +50 |
+| 점수 | 처치 (슬라임 10 · 러너 15 · 브루트 40) · 협동 콤보 +10 · 웨이브 클리어 +20 · 부활 +15 · 팀에게 나눔 +5/명 · 승리 +50 |
+
+### 파워업 3종
+
+| 파워업 | 바닥 표시 | Q 나에게 (SELF) | E 팀에게 (TEAM, 나 포함 살아 있는 전원) |
+|---|---|---|---|
+| 멀티샷 `MultiShot` | 주황 마름모 **M** | 10초 동안 3방향 발사 | 5초씩 |
+| 보호막 `Shield` | 하늘 마름모 **S** | 2번 막음 (부딪혀도 HP 대신 보호막이 깎임 · 최대 3번까지 쌓임) | 1번씩 |
+| 회복 `Heal` | 초록 마름모 **H** | HP +2 | HP +1씩 |
+
+바닥에는 4개까지, 15초가 지나면 사라집니다. 쓰러진 동료는 TEAM 대상이 아닙니다 (부활부터).
 
 ### 조작 (Unity 클라이언트)
 
@@ -32,6 +44,8 @@
 | 방향키 | 그 방향으로 사격 (누르고 있으면 연사) |
 | 스페이스 | 바라보는 방향으로 사격 |
 | 마우스 왼쪽 | 커서 쪽으로 사격 (8방향) |
+| Q | 들고 있는 파워업을 **나에게** (SELF) |
+| E | 들고 있는 파워업을 **팀에게** 나눠 쓰기 (TEAM) |
 | 1 · 2 · 3 | 빠른 채팅 (도와줘 · 코어 쪽 막아 줘 · 고마워) |
 | P | 클라이언트 예측 끄기/켜기 |
 | R | 재접속 |
@@ -108,7 +122,7 @@ final-project/
   (씬이 비어 있어도 `Bootstrap` 이 GameManager 를 자동으로 만듭니다)
 - 두 번째 클라이언트는 셋 중 하나
   1. **File → Build Profiles → Windows → Build** 한 exe 를 실행 (여러 개 띄울 때 `BattleArena.exe -nick 철수`)
-  2. 봇 동료 : `dotnet run --project BotClient -- --bots 1` (봇 1명이 같이 싸우고 쓰러지면 살리러 옴)
+  2. 봇 동료 : `dotnet run --project BotClient -- --bots 1` (봇 1명이 같이 싸우고, 쓰러지면 살리러 오고, 파워업도 주워서 씀)
   3. 봇끼리만 : `dotnet run --project BotClient` (봇 2명이 한 판을 끝까지 플레이)
 - 게임 1판이 끝나면 MySQL · Redis · MongoDB 에 저장되고, 서버 콘솔에서 확인할 수 있습니다.
 
@@ -119,9 +133,9 @@ final-project/
 | `rank` | 최고 점수 TOP 10 · 누적 처치 TOP 5 | Redis |
 | `rankdb` | 랭킹 TOP 10 (최고 웨이브 · 판 수 · 승리 수) | MySQL |
 | `rebuild` | Redis 랭킹을 MySQL 로 다시 채우기 | MySQL → Redis |
-| `who` | 지금 접속자 (위치 · HP · 처치) | — |
+| `who` | 지금 접속자 (위치 · HP · 처치 · 보유 파워업 · 보호막) | — |
 | `log 닉네임` | 그 사람의 최근 게임 5개 | MongoDB |
-| `replay 판번호` | 그 게임에 일어난 일 (웨이브 · 처치 · 쓰러짐 · 부활 · 코어 피격) | MongoDB |
+| `replay 판번호` | 그 게임에 일어난 일 (웨이브 · 처치 · 협동 콤보 · 파워업 떨어짐/획득/사용 · 보호막 · 쓰러짐 · 부활 · 코어 피격) | MongoDB |
 
 ### 서버 실행 옵션
 
@@ -144,6 +158,9 @@ final-project/
 | 4 | FIRE 를 초당 100번 (연사핵) | `HandleFire` 사격 쿨타임 + 동시 총알 4발 | 차단 (6발) |
 | 5 | FIRE 에 DX=5 | `IntakeInputs` ③ | 차단 |
 | 6 | 닉네임 `' OR 1=1 #` (SQL 인젝션) | `PlayerRepository` 파라미터 `@nick` | 차단 |
+| 7 | 파워업 없이 USE 20번 (없는 아이템 쓰기) | `HandleUse` 서버의 보유 기록(`HeldItem`)만 믿음 | 차단 (보호막 0 · 멀티샷 0초) |
+
+파워업 **줍기** 는 요청 패킷이 없습니다. 서버가 계산한 내 칸에 아이템이 있을 때만 서버가 주워 주므로 "멀리서 주웠다" 는 치트가 생길 자리가 없습니다.
 
 서버를 `--nodefense` 로 켜면 3번(19칸) · 4번(84발)이 **뚫림** 으로 바뀝니다.
 
@@ -166,10 +183,10 @@ final-project/
 |---|---|---|---|
 | 1 | **TCP · 길이 프리픽스 패킷 · 비동기 다중 접속** (3~4주차) | 로그인 · 채팅 · 게임 시작/끝 · 웨이브 · 사건 알림을 `[길이 4바이트][JSON]` 으로. 접속마다 `async` 세션, `_ =` 로 맡겨 두기, 세션별 송신 잠금(`SemaphoreSlim`) | `PacketHelper.cs` · `GameServer.StartAsync` · `ClientSession.RunAsync / SendAsync` · 클라 `NetworkClient.cs` |
 | 2 | **UDP 동기화 · 보간** (5주차) | 매 틱(30fps) `STATE` · `GAME` · `ENEMIES` · `BULLETS` 전송. 클라는 최신 것만 쓰고 `Lerp` 로 부드럽게 | `UdpServer.cs` · `GameLoop.BroadcastAsync` · 클라 `UdpNetworkClient.cs` · `GameManager.Animate` |
-| 3 | **서버 권위 · 틱 루프 · 치트 방어 · 클라 예측** (6주차) | 클라는 방향만 보냄 (MOVE · FIRE). 이동 · 총알 · 명중 · 적 · HP · 부활 · 승패를 서버 틱 루프가 계산. 주소 등록 · 번호 검사 · 입력 줄 5개 · 걸음/사격 쿨타임 · 동시 총알 4발. 클라 예측 + 보정(코어 칸 규칙까지 서버와 같게) | `GameLoop.cs` (`IntakeInputs` · `HandleFire` · `StepPlayers` · `ResolveBulletHits` · `UpdateRevives` · `CheckEnd`) · 클라 `GameManager.HandleMove / ReconcileLocal` · `BotClient --cheat` |
+| 3 | **서버 권위 · 틱 루프 · 치트 방어 · 클라 예측** (6주차) | 클라는 방향 · 의도만 보냄 (MOVE · FIRE · USE). 이동 · 총알 · 명중 · 적 · HP · 부활 · 협동 콤보 · 파워업 줍기/효과 · 승패를 서버 틱 루프가 계산. 주소 등록 · 번호 검사 · 입력 줄 5개 · 걸음/사격 쿨타임 · 동시 총알 4발 · 보유하지 않은 파워업 거부. 클라 예측 + 보정(코어 칸 규칙까지 서버와 같게) | `GameLoop.cs` (`IntakeInputs` · `HandleFire` · `HandleUse` · `StepPlayers` · `ResolveBulletHits` · `GiveComboBonus` · `UpdateItems` · `UpdateRevives` · `CheckEnd`) · 클라 `GameManager.HandleMove / ReconcileLocal` · `BotClient --cheat` |
 | 4 | **MySQL 설계 · C# 연동 · 트랜잭션 · 저장 큐** (7~8주차) | ERD 의 3테이블에 협동 기록 컬럼 추가. 로그인 SELECT/INSERT (1062 처리 · 파라미터), 게임 1판 = `matches` + `match_results` + `players` 통계를 **트랜잭션 하나로**. 틱이 멈추지 않게 `Channel` 저장 큐 + 3번 재시도. 최소 권한 계정 | `sql/schema.sql` · `Db/PlayerRepository.cs` · `Db/MatchRepository.SaveAsync` · `Db/SaveQueue.cs` · `sql/account.sql` |
 | 5 | **Redis 랭킹 · 캐시** (9주차) | 최고 점수 `ZSCORE` 로 비교 → 새 기록일 때만 `ZADD` · 누적 처치 `ZINCRBY` · `ZREVRANGE` TOP 10 · `ZREVRANK` 내 순위. MySQL 이 원본, Redis 는 복사본 (원본 저장 → 복사본 순서, 비면 `RebuildAsync`) | `Cache/RankingCache.cs` · `SaveQueue.UpdateRankingAsync` · 접속 인사말 순위 |
-| 6 | **MongoDB 판 로그** (10주차) | 게임 1판 = 문서 1개 (참가자 배열 + 사건 배열 : wave_start · kill · core_hit · down · revive · join · win/lose). `match_id` 로 MySQL `matches.id` 와 연결, 유니크 인덱스(11000) · 최근 판 인덱스 | `Mongo/MatchLog.cs` · `Mongo/MatchLogRepository.cs` · `GameServer.PrintReplayAsync` · 접속 인사말 "지난 게임" |
+| 6 | **MongoDB 판 로그** (10주차) | 게임 1판 = 문서 1개 (참가자 배열 + 사건 배열 : wave_start · kill · combo · drop · pickup · use(SELF/TEAM) · block · core_hit · down · revive · join · win/lose). `match_id` 로 MySQL `matches.id` 와 연결, 유니크 인덱스(11000) · 최근 판 인덱스 | `Mongo/MatchLog.cs` · `Mongo/MatchLogRepository.cs` · `GameServer.PrintReplayAsync` · 접속 인사말 "지난 게임" |
 
 ### 7주차 설계 → 이번 구현
 
@@ -179,10 +196,14 @@ final-project/
 | `C2S_MOVE_REQUEST` | UDP `MOVE\|id\|seq\|dx\|dy` | 방향만 · 서버가 위치 계산 |
 | `C2S_ATTACK_REQUEST` | UDP `FIRE\|id\|seq\|dx\|dy` | 쿨타임 · 동시 총알 · 명중은 서버 |
 | `C2S_REVIVE_REQUEST` | 위치로 서버가 판정 (요청 패킷 없음) | 옆 칸 3초 · 떠나면 게이지 감소 |
-| `S2C_WORLD_STATE` | UDP `STATE` · `GAME` · `ENEMIES` · `BULLETS` | 코어 HP · 웨이브 · 남은 적 포함 |
-| `S2C_COMBAT_EVENT` · `S2C_REVIVE_EVENT` | TCP `51 EVENT` (kill · down · revive · core) · `50 WAVE` | 놓치면 안 되는 알림은 TCP |
+| `C2S_ITEM_PICKUP_REQUEST` | 위치로 서버가 판정 (요청 패킷 없음) | 서버가 계산한 칸 = 아이템 칸일 때만 · 손이 비어 있을 때만 |
+| `C2S_ITEM_USE_REQUEST` (`SELF` / `TEAM`) | UDP `USE\|id\|seq\|mode\|0` (mode 0 SELF · 1 TEAM) | 보유 여부 · 게임 중 · 쓰러짐을 서버가 검사 |
+| 협동 콤보 보너스 (추가 점수 · 아이템 드롭) | `Enemy.Hitters` 로 맞힌 사람 기록 → `GiveComboBonus` | +10점씩 + 파워업 드롭 · MongoDB `combo` 사건 |
+| 자원 공유 (`MultiShot` · `Shield` · `Heal`) | `HandleUse` | SELF 는 세게 · TEAM 은 모두에게 조금씩 + 나눔 점수 |
+| `S2C_WORLD_STATE` | UDP `STATE` · `GAME` · `ENEMIES` · `BULLETS` · `ITEMS` | 코어 HP · 웨이브 · 남은 적 · 보유 파워업 · 보호막 포함 |
+| `S2C_COMBAT_EVENT` · `S2C_REVIVE_EVENT` · `S2C_ITEM_PICKUP_RESULT` · `S2C_ITEM_USE_RESULT` | TCP `51 EVENT` (kill · combo · pickup · use_self · use_team · down · revive · core) · `50 WAVE` | 놓치면 안 되는 알림은 TCP |
 | `S2C_GAME_RESULT` | TCP `41 ROUND_END` (승패 · 사유 · 웨이브 · 순위) | |
-| 방 관리 · 스킬 · 아이템 · 역할 | 이번에는 하지 않음 | 방/매칭은 수업 범위 밖 · 한 서버 = 한 판 |
+| 방 관리 · 역할 분화(탱커 · 딜러 · 힐러) · 스킬 | 이번에는 하지 않음 | 방/매칭은 수업 범위 밖 · 한 서버 = 한 판 · 역할은 대기실(방) 이 있어야 고를 수 있어서 같이 뺐음 |
 
 ---
 
@@ -201,16 +222,16 @@ final-project/
 | 40 | S→C | ROUND_START | `RoundNo` · `WaveCount` · `CoreMaxHp` |
 | 41 | S→C | ROUND_END | `Result` · `Reason` · `Wave` · `Board`(순위,닉,점수,처치,부활) · `NextInSec` |
 | 50 | S→C | WAVE | `Kind`(ready · start · clear) · `Wave` · `Message` |
-| 51 | S→C | EVENT | `Kind`(kill · down · revive · core) · `PlayerId` · `Message` |
+| 51 | S→C | EVENT | `Kind`(kill · combo · pickup · use_self · use_team · down · revive · core) · `PlayerId` · `Nickname` · `Message` |
 
 ### UDP (문자열, 30fps)
 
 | 방향 | 형식 |
 |---|---|
-| C→S | `MOVE\|id\|seq\|dx\|dy` · `FIRE\|id\|seq\|dx\|dy` (dx, dy ∈ -1 · 0 · 1) |
-| S→C | `STATE\|ack\|id,닉,x,y,hp,쓰러짐,부활%,점수\|...` |
+| C→S | `MOVE\|id\|seq\|dx\|dy` · `FIRE\|id\|seq\|dx\|dy` (dx, dy ∈ -1 · 0 · 1) · `USE\|id\|seq\|mode\|0` (mode 0 SELF · 1 TEAM) |
+| S→C | `STATE\|ack\|id,닉,x,y,hp,쓰러짐,부활%,점수,보유파워업,보호막,멀티샷초\|...` (보유 -1 없음 · 0 멀티샷 · 1 보호막 · 2 회복) |
 | S→C | `GAME\|단계\|웨이브\|총웨이브\|코어HP\|코어최대\|남은적\|남은초` (단계 0 대기 · 1 준비 · 2 전투 · 3 결과) |
-| S→C | `ENEMIES\|id,x,y,종류,hp\|...` · `BULLETS\|id,x,y,쏜사람\|...` |
+| S→C | `ENEMIES\|id,x,y,종류,hp\|...` · `BULLETS\|id,x,y,쏜사람\|...` · `ITEMS\|id,x,y,종류\|...` |
 
 ---
 
@@ -221,5 +242,7 @@ final-project/
 - 봇 2명 · 웨이브 5개 : 처치 · 코어 피격 · 웨이브 클리어 · 승리/패배 → MySQL 트랜잭션 저장 · Redis 순위 · MongoDB 사건 로그
 - `--kamikaze` (봇 하나가 일부러 부딪힘) : 쓰러짐 → 다른 봇이 옆에서 부활 → `match_results.revives` · `downs` 저장
 - 혼자 쓰러짐 → "모두 쓰러졌습니다" 패배 · 중간 참가 · 중간 퇴장
-- 치트 점검 6가지 : 방어 켬 6/6 차단 · `--nodefense` 에서 속도핵 · 연사핵 뚫림
+- 봇 3명 · 웨이브 3개 : 협동 콤보 19번 · 파워업 획득 18번 · SELF 10번 · TEAM 8번 → MongoDB `replay` 에 콤보 · 떨어짐 · 획득 · 사용 기록
+- 봇 2명 · 웨이브 5개 (파워업 포함) : 승리 · 코어 HP 7/30 남음 (너무 쉽지 않은지 확인)
+- 치트 점검 7가지 : 방어 켬 7/7 차단 · `--nodefense` 에서 속도핵 · 연사핵 뚫림
 - Unity 클라이언트 스크립트는 Unity 참조 DLL 로 컴파일만 확인했습니다. 화면은 Unity 6000.0.23f1 에서 직접 확인이 필요합니다.

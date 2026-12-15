@@ -71,6 +71,16 @@ namespace BattleArena
         };
         public static readonly float[]  EnemySizes  = { 0.65f, 0.48f, 0.92f };
 
+        // ── 파워업 3종 (서버 ItemKind 순서) ──
+        public static readonly string[] ItemNames   = { "멀티샷", "보호막", "회복" };
+        public static readonly string[] ItemLetters = { "M", "S", "H" };
+        public static readonly Color[]  ItemColors  = {
+            new Color(1.00f, 0.60f, 0.25f),  // 멀티샷 : 주황
+            new Color(0.45f, 0.80f, 1.00f),  // 보호막 : 하늘
+            new Color(0.45f, 0.95f, 0.55f),  // 회복   : 초록
+        };
+        public static readonly Color ColorShieldRing = new Color(0.45f, 0.80f, 1.00f, 0.45f);
+
         // ── 색상 (기타) ──
         public static readonly Color ColorBackground = new Color(0.10f, 0.12f, 0.23f);
         public static readonly Color ColorGrid       = new Color(0.16f, 0.19f, 0.32f);

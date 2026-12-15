@@ -33,6 +33,7 @@ namespace BattleArena
             public SpriteRenderer Sprite;
             public TextMesh     Label;
             public GameObject[] Pips;
+            public GameObject   Ring;          // 보호막이 있으면 보이는 하늘색 고리
             public Color        Color;
             public Vector3      Target;
             public string       Nickname;
@@ -74,11 +75,18 @@ namespace BattleArena
         private readonly Dictionary<int, Avatar> _remotes = new Dictionary<int, Avatar>();
         private readonly Dictionary<int, Actor>  _enemies = new Dictionary<int, Actor>();
         private readonly Dictionary<int, Actor>  _bullets = new Dictionary<int, Actor>();
+        private readonly Dictionary<int, Actor>  _items   = new Dictionary<int, Actor>();
         private List<RemotePlayer> _team = new List<RemotePlayer>();
+
+        // ── 내 파워업 (서버 STATE 가 알려준 값 — 클라는 보여 주기만) ──
+        private int _myItem = -1;
+        private int _myShield;
+        private int _myMultiSec;
 
         // ── UI ──
         private Text  _scoreText;
         private Text  _hpText;
+        private Text  _itemText;
         private Text  _waveText;
         private Text  _statusText;
         private Text  _predictText;
@@ -203,6 +211,7 @@ namespace BattleArena
             ProcessPlayers();          // UDP : 전원 위치 · HP · 쓰러짐 (내 것은 보정)
             ProcessEnemies();          // UDP : 적
             ProcessBullets();          // UDP : 총알
+            ProcessItems();            // UDP : 바닥의 파워업
             Animate();                 // 부드럽게 이동 · 깜빡임
             CheckConnection();
 
@@ -242,6 +251,7 @@ namespace BattleArena
             HandleQuickChat();
             HandleMove();
             HandleFire();
+            HandleItemUse();
         }
 
         // ═══════════════════════════════════════
@@ -361,6 +371,24 @@ namespace BattleArena
                     AddChat(msg);
                     if (who == _myPlayerId) ShowBanner("동료를 살렸습니다! +15", new Color(0.55f, 0.95f, 0.55f));
                     break;
+                case "pickup":
+                    AddChat(msg);
+                    if (who == _myPlayerId)
+                        ShowBanner(msg.Substring(msg.IndexOf(':') + 1).Trim() + "!  Q 나에게 · E 팀에게", new Color(1f, 0.85f, 0.45f));
+                    break;
+                case "use_self":
+                    AddChat(msg);
+                    break;
+                case "use_team":
+                    AddChat(msg);
+                    if (who != _myPlayerId)
+                        ShowBanner($"{JsonUtilityWrapper.GetString(json, "Nickname")} 님이 팀에게 나눠 줬습니다!", new Color(0.55f, 0.95f, 0.75f));
+                    break;
+                case "combo":                                  // 협동 콤보 — 함께 때린 사람 모두 보너스
+                    AddChat(msg);
+                    if (System.Array.IndexOf(JsonUtilityWrapper.GetString(json, "Nickname").Split('+'), _nickname) >= 0)
+                        ShowBanner("협동 콤보! +10", new Color(0.55f, 0.85f, 1f));
+                    break;
                 case "core":
                     _coreFlash = 0.25f;                        // 코어 피격은 깜빡임으로만
                     break;
@@ -451,7 +479,7 @@ namespace BattleArena
                 }
                 a.Nickname = p.Nickname;
                 a.Target   = PlayerState.GridToWorld(p.X, p.Y);
-                StyleAvatar(a, p.Hp, p.Downed, p.RevivePct);
+                StyleAvatar(a, p.Hp, p.Downed, p.RevivePct, p.Shield, p.MultiSec);
             }
 
             // 목록에서 사라진 플레이어는 지웁니다
@@ -474,6 +502,9 @@ namespace BattleArena
             _localPlayer.Downed    = p.Downed;
             _localPlayer.RevivePct = p.RevivePct;
             _localPlayer.Score     = p.Score;
+            _myItem     = p.Item;
+            _myShield   = p.Shield;
+            _myMultiSec = p.MultiSec;
 
             if (!_meVisible)
             {
@@ -499,7 +530,7 @@ namespace BattleArena
                 ReconcileLocal(p.X, p.Y, ackSeq);
             }
 
-            StyleAvatar(_me, p.Hp, p.Downed, p.RevivePct);
+            StyleAvatar(_me, p.Hp, p.Downed, p.RevivePct, p.Shield, p.MultiSec);
         }
 
         // ═══════════════════════════════════════
@@ -558,6 +589,53 @@ namespace BattleArena
             RemoveMissing(_bullets, alive, false);
         }
 
+        /// <summary>바닥의 파워업 — 마름모 + 글자 (M 멀티샷 · S 보호막 · H 회복). 줍기는 서버가 판정합니다.</summary>
+        private void ProcessItems()
+        {
+            if (_udp == null || !_udp.IsRunning) return;
+            if (!_udp.TryGetLatestItems(out List<RemoteItem> list)) return;
+
+            var alive = new HashSet<int>();
+            foreach (var it in list)
+            {
+                alive.Add(it.Id);
+                if (_items.ContainsKey(it.Id)) continue;      // 파워업은 움직이지 않습니다
+
+                int kind = Mathf.Clamp(it.Kind, 0, GameConfig.ItemColors.Length - 1);
+                Vector3 pos = PlayerState.GridToWorld(it.X, it.Y);
+                var a = new Actor { Kind = kind, Target = pos };
+                a.Body = SpriteFactory.CreateSpriteObject(
+                    $"Item_{it.Id}", SpriteFactory.Square, GameConfig.ItemColors[kind], pos, 0.5f, 7, null);
+                a.Body.transform.rotation = Quaternion.Euler(0f, 0f, 45f);
+                a.HpLabel = CreateLabel($"ItemLabel_{it.Id}", pos, new Color(0.10f, 0.12f, 0.23f), 0.06f);
+                a.HpLabel.text = GameConfig.ItemLetters[kind];
+                _items[it.Id] = a;
+            }
+
+            RemoveMissing(_items, alive, false);
+        }
+
+        // ═══════════════════════════════════════
+        // 입력 — 파워업 쓰기 (Q 나에게 · E 팀에게)
+        //   보내는 것은 "쓰겠다" 뿐입니다. 들고 있는지 · 효과는 서버가 정합니다.
+        // ═══════════════════════════════════════
+        private void HandleItemUse()
+        {
+            if (_udp == null || !_udp.IsRunning || !_meVisible) return;
+            if (_localPlayer.Downed || (_game.Phase != 1 && _game.Phase != 2)) return;
+
+            bool self = Input.GetKeyDown(KeyCode.Q);
+            bool team = Input.GetKeyDown(KeyCode.E);
+            if (!self && !team) return;
+
+            if (_myItem < 0)
+            {
+                AddChat("들고 있는 파워업이 없습니다 (협동 콤보 · 브루트 처치 때 떨어집니다)");
+                return;
+            }
+            _udp.SendUse(team);
+        }
+
         private void RemoveMissing(Dictionary<int, Actor> dict, HashSet<int> alive, bool pop)
         {
             var gone = new List<int>();
@@ -609,6 +687,11 @@ namespace BattleArena
                 if (a.Body == null) continue;
                 a.Body.transform.position = Vector3.Lerp(a.Body.transform.position, a.Target, Time.deltaTime * 25f);
             }
+
+            // 파워업은 살짝 숨 쉬듯 커졌다 작아졌다
+            float pulse = 0.5f + Mathf.Sin(Time.time * 6f) * 0.05f;
+            foreach (var a in _items.Values)
+                if (a.Body != null) a.Body.transform.localScale = Vector3.one * pulse;
 
             // 코어 피격 깜빡임
             float ratio = _game.CoreMaxHp > 0 ? Mathf.Clamp01((float)_game.CoreHp / _game.CoreMaxHp) : 0f;
@@ -868,11 +951,21 @@ namespace BattleArena
                 _hpText.color = _localPlayer.Hp <= 1 ? new Color(0.98f, 0.55f, 0.45f) : new Color(0.98f, 0.75f, 0.75f);
             }
 
+            // 내 파워업
+            string held = _myItem >= 0 && _myItem < GameConfig.ItemNames.Length
+                ? $"<b>{GameConfig.ItemNames[_myItem]}</b> 보유 — Q 나에게 · E 팀에게"
+                : "파워업 없음";
+            if (_myShield > 0)   held += $"   보호막 {_myShield}";
+            if (_myMultiSec > 0) held += $"   3방향 {_myMultiSec}초";
+            _itemText.text = held;
+
             // 오른쪽 팀 목록
             var sb = new System.Text.StringBuilder("<b>팀</b>\n");
             foreach (var p in _team)
             {
                 string state = p.Downed ? $"<color=#FA7070>쓰러짐 {p.RevivePct}%</color>" : $"HP {p.Hp}";
+                if (!p.Downed && p.Shield > 0)   state += $" <color=#73CCFF>S{p.Shield}</color>";
+                if (!p.Downed && p.MultiSec > 0) state += " <color=#FF9940>x3</color>";
                 string name  = p.PlayerId == _myPlayerId ? $"<color=#8CF28C>{p.Nickname}</color>" : p.Nickname;
                 sb.Append($"{name}  {state}  {p.Score}점\n");
             }
@@ -930,6 +1023,8 @@ namespace BattleArena
             a.Body   = SpriteFactory.CreateSpriteObject(name, SpriteFactory.Circle, color, pos, 0.8f, order, null);
             a.Sprite = a.Body.GetComponent<SpriteRenderer>();
             a.Label  = CreateLabel(name + "_Label", pos + Vector3.up * 0.65f, color, 0.08f);
+            a.Ring   = SpriteFactory.CreateSpriteObject(name + "_Shield", SpriteFactory.Circle, GameConfig.ColorShieldRing, pos, 1.05f, order - 1, null);
+            a.Ring.SetActive(false);
 
             a.Pips = new GameObject[GameConfig.PLAYER_MAX_HP];
             for (int i = 0; i < a.Pips.Length; i++)
@@ -939,13 +1034,15 @@ namespace BattleArena
         }
 
         /// <summary>HP · 쓰러짐 · 부활 게이지를 모양으로</summary>
-        private void StyleAvatar(Avatar a, int hp, bool downed, int revivePct)
+        private void StyleAvatar(Avatar a, int hp, bool downed, int revivePct, int shield, int multiSec)
         {
             if (a == null || a.Body == null) return;
 
             a.Sprite.color = downed ? GameConfig.ColorDowned : a.Color;
             a.Body.transform.localScale = Vector3.one * (downed ? 0.6f : 0.8f);
-            a.Label.text = downed ? $"{a.Nickname}  [부활 {revivePct}%]" : a.Nickname;
+            a.Label.text = downed ? $"{a.Nickname}  [부활 {revivePct}%]"
+                                  : (multiSec > 0 ? $"{a.Nickname} x3" : a.Nickname);
+            a.Ring.SetActive(shield > 0 && !downed && a.Body.activeSelf);
             a.Label.color = downed ? new Color(0.98f, 0.55f, 0.55f) : a.Color;
 
             for (int i = 0; i < a.Pips.Length; i++)
@@ -961,6 +1058,8 @@ namespace BattleArena
             Vector3 p = a.Body.transform.position;
             a.Label.transform.position = p + Vector3.up * 0.65f;
             a.Label.gameObject.SetActive(a.Body.activeSelf);
+            a.Ring.transform.position = p;
+            if (!a.Body.activeSelf) a.Ring.SetActive(false);
             for (int i = 0; i < a.Pips.Length; i++)
                 a.Pips[i].transform.position = p + new Vector3((i - (a.Pips.Length - 1) * 0.5f) * 0.22f, -0.55f, 0f);
         }
@@ -969,6 +1068,7 @@ namespace BattleArena
         {
             if (a.Body != null) Destroy(a.Body);
             if (a.Label != null) Destroy(a.Label.gameObject);
+            if (a.Ring != null) Destroy(a.Ring);
             foreach (var pip in a.Pips) if (pip != null) Destroy(pip);
         }
 
@@ -994,7 +1094,9 @@ namespace BattleArena
             _remotes.Clear();
             RemoveMissing(_enemies, new HashSet<int>(), false);
             RemoveMissing(_bullets, new HashSet<int>(), false);
+            RemoveMissing(_items, new HashSet<int>(), false);
             _team = new List<RemotePlayer>();
+            _myItem = -1; _myShield = 0; _myMultiSec = 0;
             _pendingInputs.Clear();
             _lastPhase  = -1;
             _lastCoreHp = -1;
@@ -1004,6 +1106,7 @@ namespace BattleArena
                 _me.Body.SetActive(false);
                 _me.Label.gameObject.SetActive(false);
                 foreach (var pip in _me.Pips) pip.SetActive(false);
+                _me.Ring.SetActive(false);
                 _aimDot.SetActive(false);
                 _localPlayer.Downed = false;
             }
@@ -1090,6 +1193,11 @@ namespace BattleArena
                 new Vector2(0, 1), new Vector2(0, 1), new Vector2(0, 1),
                 new Vector2(250, -18), new Vector2(260, 36), TextAnchor.MiddleLeft, FontStyle.Bold);
 
+            // 내 파워업 (상단 바 아래 왼쪽)
+            _itemText = UIBuilder.CreateText(root, "ItemText", "파워업 없음", 18, new Color(1f, 0.85f, 0.55f),
+                new Vector2(0, 1), new Vector2(0, 1), new Vector2(0, 1),
+                new Vector2(30, -78), new Vector2(390, 30), TextAnchor.MiddleLeft);
+
             _waveText = UIBuilder.CreateText(root, "WaveText", "대기 중", 28, Color.white,
                 new Vector2(0.5f, 1), new Vector2(0.5f, 1), new Vector2(0.5f, 1),
                 new Vector2(60, -16), new Vector2(520, 40), TextAnchor.MiddleCenter, FontStyle.Bold);
@@ -1126,7 +1234,7 @@ namespace BattleArena
                 new Vector2(-24, 58), new Vector2(520, 26), TextAnchor.MiddleRight);
 
             UIBuilder.CreateText(root, "HelpText",
-                "WASD 이동 · 방향키/스페이스/마우스 사격 · 쓰러진 동료 옆에 3초 = 부활 · 1~3 빠른 채팅 · P 예측 · R 재접속 · ESC 종료",
+                "WASD 이동 · 방향키/스페이스/마우스 사격 · Q/E 파워업 나에게/팀에게 · 동료 옆 3초 = 부활 · 1~3 채팅 · P 예측 · R 재접속 · ESC",
                 17, new Color(0.55f, 0.60f, 0.75f),
                 new Vector2(0.5f, 0), new Vector2(0.5f, 0), new Vector2(0.5f, 0),
                 new Vector2(0, 18), new Vector2(1240, 30), TextAnchor.MiddleCenter);

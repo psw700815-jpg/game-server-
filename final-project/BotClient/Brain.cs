@@ -13,7 +13,11 @@ namespace BotClient
     ///  우선순위
     ///    1. 적이 바로 옆이면 한 칸 피한다
     ///    2. 쓰러진 동료가 있으면 옆으로 가서 3초 서 있는다 (부활)
-    ///    3. 적과 같은 줄(가로 · 세로 · 대각선)에 서서 쏜다
+    ///    3. 가까운(5칸 안) 파워업이 있고 손이 비었으면 주우러 간다
+    ///    4. 적과 같은 줄(가로 · 세로 · 대각선)에 서서 쏜다
+    ///
+    ///  파워업을 주우면 바로 씁니다. 회복은 다친 동료가 있으면 팀에게,
+    ///  나머지는 나 · 팀을 번갈아 써서 SELF / TEAM 둘 다 시험합니다.
     ///
     ///  봇도 정상 클라이언트와 같은 간격으로만 보냅니다 (걸음 140ms · 사격 280ms).
     ///  맞았는지 · 죽었는지는 전부 서버가 정합니다. 봇은 방향만 보냅니다.
@@ -30,7 +34,8 @@ namespace BotClient
         public static async Task PlayAsync(Bot bot, CancellationToken ct, bool kamikaze = false)
         {
             var sw = Stopwatch.StartNew();
-            long lastMove = -10000, lastFire = -10000, lastHello = 0;
+            long lastMove = -10000, lastFire = -10000, lastHello = 0, lastUse = -10000;
+            bool teamNext = bot.PlayerId % 2 == 0;
 
             while (!ct.IsCancellationRequested && !bot.Closed)
             {
@@ -51,6 +56,22 @@ namespace BotClient
                 List<EnemyView>  enemies = bot.Enemies();
                 bool fighting = bot.Phase == 2;
 
+                // ── 파워업 쓰기 ──
+                if (!kamikaze && me.Item >= 0 && now - lastUse > 500)
+                {
+                    bool team;
+                    if (me.Item == 2)   // 회복 : 다친 동료가 있으면 팀에게
+                    {
+                        team = false;
+                        foreach (var p in players)
+                            if (p.Id != me.Id && !p.Down && p.Hp < 3) team = true;
+                    }
+                    else { team = teamNext; teamNext = !teamNext; }
+
+                    await bot.UseAsync(team);
+                    lastUse = now;
+                }
+
                 // ── 사격 ──
                 if (!kamikaze && fighting && now - lastFire >= Bot.FIRE_MS)
                 {
@@ -64,7 +85,7 @@ namespace BotClient
 
                 // ── 이동 ──
                 if (now - lastMove < Bot.MOVE_MS) continue;
-                var (mx, my) = kamikaze ? Chase(me, enemies) : PickMove(me, players, enemies);
+                var (mx, my) = kamikaze ? Chase(me, enemies) : PickMove(me, players, enemies, bot.Items());
                 if (mx != 0 || my != 0)
                 {
                     await bot.MoveAsync(mx, my);
@@ -105,8 +126,20 @@ namespace BotClient
         // ─────────────────────────────────────────
         // 갈 방향 : 제자리를 포함한 9칸 중 점수가 가장 좋은 칸
         // ─────────────────────────────────────────
-        private static (int dx, int dy) PickMove(PlayerView me, List<PlayerView> players, List<EnemyView> enemies)
+        private static (int dx, int dy) PickMove(PlayerView me, List<PlayerView> players, List<EnemyView> enemies, List<ItemView> items)
         {
+            // 주우러 갈 파워업 (손이 비었을 때 · 5칸 안 · 가장 가까운)
+            ItemView? item = null;
+            if (me.Item < 0)
+            {
+                int itemDist = 6;
+                foreach (var it in items)
+                {
+                    int d = Cheb(me.X, me.Y, it.X, it.Y);
+                    if (d < itemDist) { itemDist = d; item = it; }
+                }
+            }
+
             // 쓰러진 동료 (가장 가까운)
             PlayerView? downed = null;
             int downDist = int.MaxValue;
@@ -155,7 +188,12 @@ namespace BotClient
                     int d = Cheb(nx, ny, downed.Value.X, downed.Value.Y);
                     score += d <= 1 ? 0 : d * 30;
                 }
-                // 3. 적과 같은 줄
+                // 3. 가까운 파워업
+                else if (item != null)
+                {
+                    score += Cheb(nx, ny, item.Value.X, item.Value.Y) * 25;
+                }
+                // 4. 적과 같은 줄
                 else if (target != null)
                 {
                     var t = target.Value;
@@ -168,7 +206,7 @@ namespace BotClient
                         score += 20 + miss * 10 + Math.Max(ax, ay) * 0.5;
                     }
                 }
-                // 4. 할 일이 없으면 코어 근처에서 대기
+                // 5. 할 일이 없으면 코어 근처에서 대기
                 else
                 {
                     score += Math.Max(0, CoreDist(nx, ny) - 2) * 5;

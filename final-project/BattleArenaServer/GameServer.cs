@@ -179,7 +179,8 @@ namespace BattleArenaServer
                     $"폐기 {_gameLoop.DropCount,6} | " +
                     $"사격 {_gameLoop.Shots,5} 차단 {_gameLoop.FireBlocked,4} | " +
                     $"{_gameLoop.RoundNo}게임 웨이브 {_gameLoop.Wave} {PhaseName(_gameLoop.CurrentPhase)} | " +
-                    $"코어 {_gameLoop.CoreHp,2} 적 {_gameLoop.EnemyCount,2} 총알 {_gameLoop.BulletCount,2} | " +
+                    $"코어 {_gameLoop.CoreHp,2} 적 {_gameLoop.EnemyCount,2} 총알 {_gameLoop.BulletCount,2} 아이템 {_gameLoop.ItemCount} | " +
+                    $"아이템 없이 사용 {_gameLoop.UseBlocked} | " +
                     $"저장 {_saveQueue.Saved} 실패 {_saveQueue.Failed} 대기 {_saveQueue.Pending}");
             }
         }
@@ -241,7 +242,7 @@ namespace BattleArenaServer
 
                     case "who":
                         foreach (var s in GetSessions())
-                            Console.WriteLine($"  접속번호 {s.PlayerId,3} · DB id {s.DbPlayerId,4} · {s.Nickname} · ({s.X},{s.Y}) · HP {s.Hp}{(s.Downed ? " 쓰러짐" : "")} · {s.Score}점 · 처치 {s.Kills}");
+                            Console.WriteLine($"  접속번호 {s.PlayerId,3} · DB id {s.DbPlayerId,4} · {s.Nickname} · ({s.X},{s.Y}) · HP {s.Hp}{(s.Downed ? " 쓰러짐" : "")} · {s.Score}점 · 처치 {s.Kills}{(s.HeldItem >= 0 ? " · 보유 " + ItemKind.Name[s.HeldItem] : "")}{(s.Shield > 0 ? $" · 보호막 {s.Shield}" : "")}");
                         break;
 
                     case "":
@@ -292,6 +293,11 @@ namespace BattleArenaServer
                         "wave_start" => $"── 웨이브 {e.Wave} 시작 ──",
                         "wave_clear" => $"── 웨이브 {e.Wave} 클리어 ──",
                         "kill"       => $"{e.Who} → {e.Enemy} 처치 +{e.Points} ({e.X},{e.Y})",
+                        "combo"      => $"  ↳ 협동 콤보 {e.Who} 각자 +{e.Points}",
+                        "drop"       => $"  ↳ 파워업 {e.Enemy} 떨어짐 ({e.X},{e.Y})",
+                        "pickup"     => $"{e.Who} : 파워업 {e.Enemy} 획득",
+                        "use"        => $"{e.Who} : {e.Enemy} 사용 → {(e.Target == "TEAM" ? $"팀 {e.Points}명" : "자신")} ({e.Target})",
+                        "block"      => $"{e.Who} : 보호막이 {e.Enemy} 를 막음",
                         "core_hit"   => $"코어 피격 ({e.Enemy}) → 코어 HP {e.CoreHp}",
                         "down"       => $"✖ {e.Who} 쓰러짐 ({e.X},{e.Y})",
                         "revive"     => $"♥ {e.Who} → {e.Target} 부활",

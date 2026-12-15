@@ -61,6 +61,20 @@ namespace BattleArenaServer
         /// <summary>이번 게임 참가자인가 (게임 중간에 들어오면 다음 위치 배정 때 true)</summary>
         public bool InGame { get; set; }
 
+        // ── 기말 : 파워업 (서버만 바꿉니다) ──
+
+        /// <summary>들고 있는 파워업 (ItemKind, 없으면 -1) — 한 개만 들 수 있음</summary>
+        public int  HeldItem       { get; set; } = -1;
+
+        /// <summary>남은 보호막 횟수 (적과 부딪혀도 체력 대신 이게 깎임)</summary>
+        public int  Shield         { get; set; }
+
+        /// <summary>이 틱까지 3방향 발사</summary>
+        public long MultiUntilTick { get; set; }
+
+        /// <summary>받아 본 가장 큰 USE 번호</summary>
+        public int  LastUseSeq     { get; set; }
+
         // ── 기말 : 이번 게임 기록 (서버만 바꿉니다) ──
         public int Score   { get; set; }
         public int Kills   { get; set; }

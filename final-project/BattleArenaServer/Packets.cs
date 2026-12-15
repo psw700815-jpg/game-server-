@@ -48,10 +48,12 @@ namespace BattleArenaServer
     {
         public const string MOVE    = "MOVE";
         public const string FIRE    = "FIRE";
+        public const string USE     = "USE";       // 파워업 쓰기 (SELF / TEAM)
         public const string STATE   = "STATE";
         public const string GAME    = "GAME";
         public const string ENEMIES = "ENEMIES";
         public const string BULLETS = "BULLETS";
+        public const string ITEMS   = "ITEMS";     // 바닥에 떨어진 파워업
     }
 
     // ═══════════════════════════════════════

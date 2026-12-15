@@ -15,6 +15,7 @@ namespace BattleArenaServer
         public int  Kind;            // EnemyKind.SLIME · RUNNER · BRUTE
         public int  Hp;
         public long NextStepTick;
+        public readonly HashSet<int> Hitters = new();   // 이 적을 맞힌 플레이어 id (협동 콤보 판정)
     }
 
     /// <summary>
@@ -36,6 +37,32 @@ namespace BattleArenaServer
     }
 
     /// <summary>적 종류별 수치</summary>
+    /// <summary>
+    /// 바닥에 떨어진 파워업 하나
+    ///
+    ///   협동 콤보로 잡거나 브루트를 잡으면 그 자리에 떨어집니다.
+    ///   그 칸에 들어가면 서버가 알아서 주워 줍니다 (클라가 "주웠다" 고 우길 수 없음).
+    /// </summary>
+    public class Item
+    {
+        public int  Id;
+        public int  X;
+        public int  Y;
+        public int  Kind;            // ItemKind.MULTISHOT · SHIELD · HEAL
+        public long ExpireTick;      // 이 틱이 지나면 사라짐
+    }
+
+    public static class ItemKind
+    {
+        public const int NONE      = -1;
+        public const int MULTISHOT = 0;   // 3방향 발사
+        public const int SHIELD    = 1;   // 부딪혀도 체력 대신 보호막이 깎임
+        public const int HEAL      = 2;   // 체력 회복
+
+        public static readonly string[] Code = { "multishot", "shield", "heal" };
+        public static readonly string[] Name = { "멀티샷", "보호막", "회복" };
+    }
+
     public static class EnemyKind
     {
         public const int SLIME  = 0;   // 보통
@@ -131,6 +158,19 @@ namespace BattleArenaServer
         private const int WAVE_CLEAR_BONUS = 20;
         private const int REVIVE_BONUS     = 15;
         private const int WIN_BONUS        = 50;
+        private const int COMBO_BONUS      = 10;   // 2명 이상이 함께 맞혀 잡으면 참여한 사람 모두에게
+
+        // ── 파워업 (SELF = 나 혼자 세게 · TEAM = 살아 있는 모두에게 조금씩) ──
+        private const int ITEM_LIFE_TICKS  = 450;  // 바닥에 15초 있다가 사라짐
+        private const int MAX_ITEMS        = 4;    // 바닥에 동시에 4개까지
+        private const int MULTI_SELF_TICKS = 300;  // 멀티샷 : 나 10초 · 팀 5초씩
+        private const int MULTI_TEAM_TICKS = 150;
+        private const int SHIELD_SELF      = 2;    // 보호막 : 나 2번 · 팀 1번씩
+        private const int SHIELD_TEAM      = 1;
+        private const int SHIELD_MAX       = 3;    // 보호막은 3번까지만 쌓임
+        private const int HEAL_SELF        = 2;    // 회복   : 나 +2 · 팀 +1씩
+        private const int HEAL_TEAM        = 1;
+        private const int SHARE_BONUS      = 5;    // 팀에게 나눠 주면 나 말고 받은 사람 1명당 +5
 
         /// <summary>--nodefense : 입력 버퍼 상한 · 걸음 쿨타임 · 사격 쿨타임을 끔 (치트 시연용)</summary>
         public static bool DefenseOff = false;
@@ -151,6 +191,8 @@ namespace BattleArenaServer
         private readonly Dictionary<int, Queue<InputCommand>> _pending = new Dictionary<int, Queue<InputCommand>>();
         private readonly Dictionary<int, Enemy>  _enemies = new Dictionary<int, Enemy>();
         private readonly Dictionary<int, Bullet> _bullets = new Dictionary<int, Bullet>();
+        private readonly Dictionary<int, Item>   _items   = new Dictionary<int, Item>();
+        private int _nextItemId;
         private int _nextEnemyId;
         private int _nextBulletId;
 
@@ -173,6 +215,7 @@ namespace BattleArenaServer
         private long _dropCount;
         private long _shots;
         private long _fireBlocked;
+        private long _useBlocked;
 
         public long  Tick        => _tick;
         public long  InputCount  => _inputCount;
@@ -180,6 +223,8 @@ namespace BattleArenaServer
         public long  DropCount   => _dropCount;
         public long  Shots       => _shots;
         public long  FireBlocked => _fireBlocked;
+        public long  UseBlocked  => _useBlocked;
+        public int   ItemCount   => _items.Count;
         public int   EnemyCount  => _enemies.Count;
         public int   BulletCount => _bullets.Count;
         public int   RoundNo     => _roundNo;
@@ -240,6 +285,7 @@ namespace BattleArenaServer
 
                     if (Active)
                     {
+                        UpdateItems(players);              // 걸어 들어간 칸의 파워업 줍기 · 오래된 것 치우기
                         StepBullets();
                         ResolveBulletHits();               // 총알이 적 칸으로 들어감
 
@@ -314,6 +360,12 @@ namespace BattleArenaServer
                     continue;
                 }
 
+                if (cmd.Kind == InputKind.Use)
+                {
+                    HandleUse(s, cmd);
+                    continue;
+                }
+
                 // ④ 지난 번호(중복 · 늦게 온 패킷)는 버림
                 if (cmd.Seq <= s.LastSeq)
                 {
@@ -363,9 +415,12 @@ namespace BattleArenaServer
             // 게임 중이 아니거나 쓰러져 있으면 그냥 무시 (치트는 아님)
             if (!Active || !s.InGame || s.Downed) return;
 
+            bool multi = _tick < s.MultiUntilTick;
+
             if (!DefenseOff)
             {
-                if (_tick + FIRE_GRACE_TICKS < s.NextFireTick || CountBullets(s.PlayerId) >= MAX_BULLETS_PER_PLAYER)
+                int maxBullets = multi ? MAX_BULLETS_PER_PLAYER * 3 : MAX_BULLETS_PER_PLAYER;
+                if (_tick + FIRE_GRACE_TICKS < s.NextFireTick || CountBullets(s.PlayerId) >= maxBullets)
                 {
                     _fireBlocked++;
                     return;
@@ -376,19 +431,127 @@ namespace BattleArenaServer
             s.FacingDx = cmd.Dx;
             s.FacingDy = cmd.Dy;
 
+            SpawnBullet(s, cmd.Dx, cmd.Dy);
+            if (multi)
+            {
+                // 멀티샷 : 양옆 45도로 한 발씩 더
+                int i = DirIndex(cmd.Dx, cmd.Dy);
+                SpawnBullet(s, Dirs8[(i + 1) % 8].dx, Dirs8[(i + 1) % 8].dy);
+                SpawnBullet(s, Dirs8[(i + 7) % 8].dx, Dirs8[(i + 7) % 8].dy);
+            }
+            _shots++;
+        }
+
+        private static readonly (int dx, int dy)[] Dirs8 =
+            { (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1) };
+
+        private static int DirIndex(int dx, int dy)
+        {
+            for (int i = 0; i < 8; i++)
+                if (Dirs8[i].dx == dx && Dirs8[i].dy == dy) return i;
+            return 0;
+        }
+
+        private void SpawnBullet(ClientSession s, int dx, int dy)
+        {
             var b = new Bullet
             {
                 Id           = ++_nextBulletId,
                 X            = s.X,
                 Y            = s.Y,
-                Dx           = cmd.Dx,
-                Dy           = cmd.Dy,
+                Dx           = dx,
+                Dy           = dy,
                 OwnerId      = s.PlayerId,
                 RangeLeft    = BULLET_RANGE,
                 NextStepTick = _tick,          // 이번 틱에 바로 한 칸 나갑니다
             };
             _bullets[b.Id] = b;
-            _shots++;
+        }
+
+        /// <summary>
+        /// USE 검증 — 파워업 쓰기
+        ///
+        ///   번호 · 모드(0 SELF / 1 TEAM) · 게임 중인가 · 정말 들고 있나
+        ///   들고 있는지는 서버 기록(HeldItem)으로만 봅니다. 클라가 "멀티샷 썼다" 고 보내도 없으면 무시.
+        /// </summary>
+        private void HandleUse(ClientSession s, InputCommand cmd)
+        {
+            if (cmd.Seq <= s.LastUseSeq)
+            {
+                _rejectCount++;
+                return;
+            }
+            s.LastUseSeq = cmd.Seq;
+
+            if (cmd.Dx < 0 || cmd.Dy != 0)
+            {
+                _rejectCount++;
+                return;
+            }
+
+            if (!Active || !s.InGame || s.Downed) return;
+            if (s.HeldItem == ItemKind.NONE)
+            {
+                _useBlocked++;                 // 없는 아이템을 쓰려 함
+                return;
+            }
+
+            int  kind = s.HeldItem;
+            bool team = cmd.Dx == 1;
+            s.HeldItem = ItemKind.NONE;
+
+            // 받을 사람 : SELF 는 나, TEAM 은 살아 있는 이번 게임 참가자 모두 (나 포함)
+            var targets = new List<ClientSession>();
+            if (!team) targets.Add(s);
+            else
+            {
+                foreach (var p in GameServer.Instance.GetSessions())
+                    if (p.InGame && !p.Downed && p.UdpEndPoint != null) targets.Add(p);
+            }
+
+            foreach (var t in targets)
+            {
+                switch (kind)
+                {
+                    case ItemKind.MULTISHOT:
+                        t.MultiUntilTick = Math.Max(t.MultiUntilTick, _tick) + (team ? MULTI_TEAM_TICKS : MULTI_SELF_TICKS);
+                        break;
+                    case ItemKind.SHIELD:
+                        t.Shield = Math.Min(SHIELD_MAX, t.Shield + (team ? SHIELD_TEAM : SHIELD_SELF));
+                        break;
+                    case ItemKind.HEAL:
+                        t.Hp = Math.Min(PLAYER_MAX_HP, t.Hp + (team ? HEAL_TEAM : HEAL_SELF));
+                        break;
+                }
+            }
+
+            int others = team ? targets.Count - 1 : 0;
+            if (others > 0)
+            {
+                s.Score += SHARE_BONUS * others;   // 나눠 준 사람에게 작은 보상
+                _scoreDirty = true;
+            }
+
+            string mode = team ? "TEAM" : "SELF";
+            AddEvent("use", s.Nickname, enemy: ItemKind.Code[kind], points: targets.Count, target: mode);
+
+            string effect = kind switch
+            {
+                ItemKind.MULTISHOT => team ? $"3방향 발사 {MULTI_TEAM_TICKS / TICKS_PER_SEC}초" : $"3방향 발사 {MULTI_SELF_TICKS / TICKS_PER_SEC}초",
+                ItemKind.SHIELD    => team ? $"보호막 {SHIELD_TEAM}회" : $"보호막 {SHIELD_SELF}회",
+                _                  => team ? $"체력 +{HEAL_TEAM}" : $"체력 +{HEAL_SELF}",
+            };
+            string msg = team
+                ? $"{s.Nickname} → 팀 {targets.Count}명에게 {ItemKind.Name[kind]} ({effect})" + (others > 0 ? $" · 나눔 +{SHARE_BONUS * others}" : "")
+                : $"{s.Nickname} → 자신에게 {ItemKind.Name[kind]} ({effect})";
+
+            GameServer.Instance.Broadcast(new EventPacket
+            {
+                Kind     = team ? "use_team" : "use_self",
+                PlayerId = s.PlayerId,
+                Nickname = s.Nickname,
+                Message  = msg,
+            });
         }
 
         private int CountBullets(int ownerId)
@@ -434,6 +597,7 @@ namespace BattleArenaServer
             _events        = new List<RoundEvent>();
             _enemies.Clear();
             _bullets.Clear();
+            _items.Clear();
 
             for (int i = 0; i < players.Count; i++)
                 PlaceForGame(players[i], i);
@@ -482,6 +646,9 @@ namespace BattleArenaServer
             s.Kills           = 0;
             s.Revives         = 0;
             s.Downs           = 0;
+            s.HeldItem        = ItemKind.NONE;
+            s.Shield          = 0;
+            s.MultiUntilTick  = 0;
             s.InGame          = true;
 
             DropQueuedMoves(s);
@@ -685,6 +852,7 @@ namespace BattleArenaServer
                 if (target == null) continue;
 
                 used.Add(b.Id);
+                target.Hitters.Add(b.OwnerId);
                 target.Hp--;
                 if (target.Hp <= 0) KillEnemy(target, b.OwnerId);
             }
@@ -715,6 +883,99 @@ namespace BattleArenaServer
                 Nickname = who,
                 Message  = $"{who} → {EnemyKind.Name[e.Kind]} 처치 +{points}",
             });
+
+            bool combo = GiveComboBonus(e);
+
+            // 협동 콤보로 잡았거나 브루트를 잡으면 그 자리에 파워업이 떨어집니다
+            if (combo || e.Kind == EnemyKind.BRUTE) DropItem(e.X, e.Y);
+        }
+
+        /// <summary>
+        /// 협동 콤보 : 두 명 이상이 같은 적을 맞혀 잡으면 맞힌 사람 모두 +COMBO_BONUS.
+        /// 마지막 한 발을 쏜 사람만 처치 점수를 받으니, 함께 때린 사람도 몫을 받게 한다.
+        /// </summary>
+        private bool GiveComboBonus(Enemy e)
+        {
+            if (e.Hitters.Count < 2) return false;
+
+            var team = new List<ClientSession>();
+            foreach (int id in e.Hitters)
+            {
+                ClientSession? s = GameServer.Instance.FindSession(id);
+                if (s != null && s.InGame) team.Add(s);   // 그새 나간 사람은 빼고
+            }
+            if (team.Count < 2) return false;
+
+            foreach (var s in team) s.Score += COMBO_BONUS;
+            _scoreDirty = true;
+
+            string who = string.Join("+", team.ConvertAll(s => s.Nickname));
+            AddEvent("combo", who, enemy: EnemyKind.Code[e.Kind], points: COMBO_BONUS, x: e.X, y: e.Y);
+
+            GameServer.Instance.Broadcast(new EventPacket
+            {
+                Kind     = "combo",
+                PlayerId = 0,
+                Nickname = who,
+                Message  = $"협동 콤보! {who} 각자 +{COMBO_BONUS}",
+            });
+            return true;
+        }
+
+        // ═══════════════════════════════════════
+        // 파워업 — 떨어뜨리기 · 줍기 · 사라지기
+        // ═══════════════════════════════════════
+        private void DropItem(int x, int y)
+        {
+            if (_items.Count >= MAX_ITEMS) return;
+            foreach (var it in _items.Values)
+                if (it.X == x && it.Y == y) return;          // 한 칸에 하나만
+
+            var item = new Item
+            {
+                Id         = ++_nextItemId,
+                X          = x,
+                Y          = y,
+                Kind       = _rng.Next(3),
+                ExpireTick = _tick + ITEM_LIFE_TICKS,
+            };
+            _items[item.Id] = item;
+            AddEvent("drop", "", enemy: ItemKind.Code[item.Kind], x: x, y: y);
+        }
+
+        /// <summary>
+        /// 줍기는 서버가 판정합니다 — 플레이어가 서 있는 칸 = 서버가 계산한 칸이므로
+        /// "멀리서 주웠다" 는 요청 자체가 없습니다. 이미 하나 들고 있으면 못 줍고 바닥에 남습니다.
+        /// </summary>
+        private void UpdateItems(List<ClientSession> players)
+        {
+            if (_items.Count == 0) return;
+
+            var gone = new List<int>();
+            foreach (var it in _items.Values)
+            {
+                if (_tick >= it.ExpireTick) { gone.Add(it.Id); continue; }
+
+                foreach (var s in players)
+                {
+                    if (!s.InGame || s.Downed || s.HeldItem != ItemKind.NONE) continue;
+                    if (s.X != it.X || s.Y != it.Y) continue;
+
+                    s.HeldItem = it.Kind;
+                    gone.Add(it.Id);
+                    AddEvent("pickup", s.Nickname, enemy: ItemKind.Code[it.Kind], x: it.X, y: it.Y);
+
+                    GameServer.Instance.Broadcast(new EventPacket
+                    {
+                        Kind     = "pickup",
+                        PlayerId = s.PlayerId,
+                        Nickname = s.Nickname,
+                        Message  = $"{s.Nickname} : {ItemKind.Name[it.Kind]} 획득",
+                    });
+                    break;
+                }
+            }
+            foreach (int id in gone) _items.Remove(id);
         }
 
         // ═══════════════════════════════════════
@@ -845,9 +1106,16 @@ namespace BattleArenaServer
 
                 // 부딪힌 적은 터집니다 (처치 점수는 없음)
                 _enemies.Remove(hit.Id);
+                s.InvulnUntilTick = _tick + HURT_INVULN_TICKS;
+
+                if (s.Shield > 0)
+                {
+                    s.Shield--;                                   // 보호막이 대신 맞음
+                    AddEvent("block", s.Nickname, enemy: EnemyKind.Code[hit.Kind], x: s.X, y: s.Y);
+                    continue;
+                }
 
                 s.Hp--;
-                s.InvulnUntilTick = _tick + HURT_INVULN_TICKS;
 
                 if (s.Hp <= 0) Down(s);
             }
@@ -1027,6 +1295,7 @@ namespace BattleArenaServer
 
             _enemies.Clear();
             _bullets.Clear();
+            _items.Clear();
             _toSpawn = 0;
             foreach (var p in GameServer.Instance.GetSessions()) p.InGame = false;
             _scoreDirty = true;
@@ -1118,7 +1387,8 @@ namespace BattleArenaServer
             foreach (var s in players)
             {
                 int revivePct = s.ReviveTicks * 100 / REVIVE_TICKS;
-                body.Append($"|{s.PlayerId},{s.Nickname},{s.X},{s.Y},{s.Hp},{(s.Downed ? 1 : 0)},{revivePct},{s.Score}");
+                long multiSec  = s.MultiUntilTick > _tick ? (s.MultiUntilTick - _tick + TICKS_PER_SEC - 1) / TICKS_PER_SEC : 0;
+                body.Append($"|{s.PlayerId},{s.Nickname},{s.X},{s.Y},{s.Hp},{(s.Downed ? 1 : 0)},{revivePct},{s.Score},{s.HeldItem},{s.Shield},{multiSec}");
             }
             string bodyMsg = body.ToString();
 
@@ -1134,6 +1404,11 @@ namespace BattleArenaServer
                 bullets.Append($"|{b.Id},{b.X},{b.Y},{b.OwnerId}");
             string bulletsMsg = bullets.ToString();
 
+            var items = new StringBuilder(UdpPacket.ITEMS);
+            foreach (var it in _items.Values)
+                items.Append($"|{it.Id},{it.X},{it.Y},{it.Kind}");
+            string itemsMsg = items.ToString();
+
             foreach (var s in players)
             {
                 if (s.UdpEndPoint == null) continue;
@@ -1142,6 +1417,7 @@ namespace BattleArenaServer
                 await _udp.SendToAsync(s.UdpEndPoint, gameMsg);
                 await _udp.SendToAsync(s.UdpEndPoint, enemiesMsg);
                 await _udp.SendToAsync(s.UdpEndPoint, bulletsMsg);
+                await _udp.SendToAsync(s.UdpEndPoint, itemsMsg);
             }
         }
     }

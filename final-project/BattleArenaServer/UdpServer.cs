@@ -12,6 +12,7 @@ namespace BattleArenaServer
     {
         Move = 0,   // MOVE|id|seq|dx|dy
         Fire = 1,   // FIRE|id|seq|dx|dy   (dx, dy = 조준 방향)
+        Use  = 2,   // USE|id|seq|mode|0   (mode 0 = SELF 나에게 · 1 = TEAM 팀에게)
     }
 
     /// <summary>
@@ -61,7 +62,7 @@ namespace BattleArenaServer
             }
             catch { }
 
-            Console.WriteLine($"[UDP] 포트 {UDP_PORT}번에서 조작(MOVE · FIRE)을 기다립니다");
+            Console.WriteLine($"[UDP] 포트 {UDP_PORT}번에서 조작(MOVE · FIRE · USE)을 기다립니다");
 
             _ = ReceiveLoopAsync();
             return Task.CompletedTask;
@@ -92,7 +93,7 @@ namespace BattleArenaServer
             }
         }
 
-        /// <summary>MOVE|id|seq|dx|dy · FIRE|id|seq|dx|dy</summary>
+        /// <summary>MOVE|id|seq|dx|dy · FIRE|id|seq|dx|dy · USE|id|seq|mode|0</summary>
         private void Enqueue(string msg, EndPoint from)
         {
             string[] parts = msg.Split('|');
@@ -101,6 +102,7 @@ namespace BattleArenaServer
             InputKind kind;
             if      (parts[0] == UdpPacket.MOVE) kind = InputKind.Move;
             else if (parts[0] == UdpPacket.FIRE) kind = InputKind.Fire;
+            else if (parts[0] == UdpPacket.USE)  kind = InputKind.Use;
             else { Malformed++; return; }
 
             if (!int.TryParse(parts[1], out int playerId) ||

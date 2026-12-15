@@ -13,8 +13,15 @@ namespace BotClient
     public struct PlayerView
     {
         public int Id, X, Y, Hp, RevivePct, Score;
+        public int Item, Shield, MultiSec;      // 들고 있는 파워업(-1 없음) · 보호막 횟수 · 멀티샷 남은 초
         public bool Down;
         public string Nick;
+    }
+
+    /// <summary>바닥의 파워업 하나 (0 멀티샷 · 1 보호막 · 2 회복)</summary>
+    public struct ItemView
+    {
+        public int Id, X, Y, Kind;
     }
 
     /// <summary>적 하나</summary>
@@ -31,6 +38,7 @@ namespace BotClient
     ///    TCP  LOGIN (길이 4바이트 + JSON)
     ///    UDP  MOVE|id|seq|dx|dy     방향만
     ///    UDP  FIRE|id|seq|dx|dy     쏘는 방향만 (맞았는지는 서버가 판정)
+    ///    UDP  USE|id|seq|mode|0     파워업 쓰기 (0 나에게 · 1 팀에게)
     ///
     ///  서버가 보내는 UDP 는 받는 즉시 "가장 최근 것" 만 남깁니다.
     ///  (초당 30번 오기 때문에 쌓인 옛날 상태로 판단하면 늦습니다)
@@ -55,6 +63,7 @@ namespace BotClient
 
         private int _moveSeq;
         private int _fireSeq;
+        private int _useSeq;
 
         public int    PlayerId { get; private set; }
         public string Nickname { get; private set; } = "";
@@ -68,6 +77,7 @@ namespace BotClient
         private volatile string _game    = "";
         private volatile string _enemies = "";
         private volatile string _bullets = "";
+        private volatile string _items   = "";
 
         // TCP 로 받은 것 중 테스트에서 확인할 것
         public volatile string LastRoundEnd = "";
@@ -125,6 +135,7 @@ namespace BotClient
         // ═══════════════════════════════════════════
         public Task MoveAsync(int dx, int dy) => SendUdpAsync($"MOVE|{PlayerId}|{++_moveSeq}|{dx}|{dy}");
         public Task FireAsync(int dx, int dy) => SendUdpAsync($"FIRE|{PlayerId}|{++_fireSeq}|{dx}|{dy}");
+        public Task UseAsync(bool team)       => SendUdpAsync($"USE|{PlayerId}|{++_useSeq}|{(team ? 1 : 0)}|0");
 
         /// <summary>치트 테스트용 — 남의 번호를 적어서 보냄</summary>
         public Task MoveAsAsync(int playerId, int dx, int dy) => SendUdpAsync($"MOVE|{playerId}|{++_moveSeq}|{dx}|{dy}");
@@ -158,6 +169,7 @@ namespace BotClient
                 else if (msg.StartsWith("GAME|"))    _game    = msg;
                 else if (msg.StartsWith("ENEMIES"))  _enemies = msg;
                 else if (msg.StartsWith("BULLETS"))  _bullets = msg;
+                else if (msg.StartsWith("ITEMS"))    _items   = msg;
             }
         }
 
@@ -221,6 +233,9 @@ namespace BotClient
                     Id = id, Nick = c[1],
                     X = Int(c[2]), Y = Int(c[3]), Hp = Int(c[4]),
                     Down = c[5] == "1", RevivePct = Int(c[6]), Score = Int(c[7]),
+                    Item     = c.Length > 8  ? Int(c[8])  : -1,
+                    Shield   = c.Length > 9  ? Int(c[9])  : 0,
+                    MultiSec = c.Length > 10 ? Int(c[10]) : 0,
                 });
             }
             return list;
@@ -249,6 +264,19 @@ namespace BotClient
                 string[] c = parts[i].Split(',');
                 if (c.Length < 5) continue;
                 list.Add(new EnemyView { Id = Int(c[0]), X = Int(c[1]), Y = Int(c[2]), Kind = Int(c[3]), Hp = Int(c[4]) });
+            }
+            return list;
+        }
+
+        public List<ItemView> Items()
+        {
+            var list = new List<ItemView>();
+            string[] parts = _items.Split('|');
+            for (int i = 1; i < parts.Length; i++)
+            {
+                string[] c = parts[i].Split(',');
+                if (c.Length < 4) continue;
+                list.Add(new ItemView { Id = Int(c[0]), X = Int(c[1]), Y = Int(c[2]), Kind = Int(c[3]) });
             }
             return list;
         }

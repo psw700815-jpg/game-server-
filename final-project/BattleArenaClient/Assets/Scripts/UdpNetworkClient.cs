@@ -9,7 +9,7 @@ using UnityEngine;
 
 namespace BattleArena
 {
-    /// <summary>STATE 한 줄 — id,닉,x,y,hp,쓰러짐,부활%,점수</summary>
+    /// <summary>STATE 한 줄 — id,닉,x,y,hp,쓰러짐,부활%,점수,보유파워업,보호막,멀티샷초</summary>
     public class RemotePlayer
     {
         public int    PlayerId;
@@ -20,6 +20,18 @@ namespace BattleArena
         public bool   Downed;
         public int    RevivePct;
         public int    Score;
+        public int    Item = -1;  // 들고 있는 파워업 (-1 없음 · 0 멀티샷 · 1 보호막 · 2 회복)
+        public int    Shield;     // 남은 보호막 횟수
+        public int    MultiSec;   // 멀티샷 남은 초
+    }
+
+    /// <summary>ITEMS 한 줄 — id,x,y,종류 (바닥에 떨어진 파워업)</summary>
+    public class RemoteItem
+    {
+        public int Id;
+        public int X;
+        public int Y;
+        public int Kind;     // 0 멀티샷 · 1 보호막 · 2 회복
     }
 
     /// <summary>ENEMIES 한 줄 — id,x,y,종류,hp</summary>
@@ -54,12 +66,13 @@ namespace BattleArena
     }
 
     /// <summary>
-    /// UDP 담당 — 조작(MOVE · FIRE)을 보내고 매 틱 상태를 받습니다
+    /// UDP 담당 — 조작(MOVE · FIRE · USE)을 보내고 매 틱 상태를 받습니다
     ///
     ///   보내는 것   MOVE|id|seq|dx|dy     방향만 (좌표 X)
     ///               FIRE|id|seq|dx|dy     쏘는 방향만 (맞았는지는 서버가 판정)
+    ///               USE|id|seq|mode|0     파워업 쓰기 (0 나에게 · 1 팀에게) — 들고 있는지는 서버가 확인
     ///
-    ///   받는 것     STATE · GAME · ENEMIES · BULLETS  (초당 30번)
+    ///   받는 것     STATE · GAME · ENEMIES · BULLETS · ITEMS  (초당 30번)
     ///               쌓인 것 중 "가장 최근 것" 만 씁니다.
     /// </summary>
     public class UdpNetworkClient
@@ -71,12 +84,14 @@ namespace BattleArena
         private int _playerId;
         private int _moveSeq;
         private int _fireSeq;
+        private int _useSeq;
 
         // 받는 쓰레드 → 메인 쓰레드 (Unity 는 다른 쓰레드에서 GameObject 를 못 건드립니다)
         private readonly ConcurrentQueue<string> _stateQueue   = new ConcurrentQueue<string>();
         private readonly ConcurrentQueue<string> _gameQueue    = new ConcurrentQueue<string>();
         private readonly ConcurrentQueue<string> _enemyQueue   = new ConcurrentQueue<string>();
         private readonly ConcurrentQueue<string> _bulletQueue  = new ConcurrentQueue<string>();
+        private readonly ConcurrentQueue<string> _itemQueue    = new ConcurrentQueue<string>();
 
         public bool IsRunning => _isRunning;
 
@@ -147,6 +162,14 @@ namespace BattleArena
             SendRawAsync($"FIRE|{_playerId}|{_fireSeq}|{dx}|{dy}");
         }
 
+        /// <summary>파워업 쓰기 — team 이 false 면 나에게(SELF), true 면 팀에게(TEAM)</summary>
+        public void SendUse(bool team)
+        {
+            if (!_isRunning || _socket == null) return;
+            _useSeq++;
+            SendRawAsync($"USE|{_playerId}|{_useSeq}|{(team ? 1 : 0)}|0");
+        }
+
         private async void SendRawAsync(string msg)
         {
             try
@@ -179,6 +202,7 @@ namespace BattleArena
                     else if (msg.StartsWith("GAME"))    _gameQueue.Enqueue(msg);
                     else if (msg.StartsWith("ENEMIES")) _enemyQueue.Enqueue(msg);
                     else if (msg.StartsWith("BULLETS")) _bulletQueue.Enqueue(msg);
+                    else if (msg.StartsWith("ITEMS"))   _itemQueue.Enqueue(msg);
                 }
                 catch (SocketException se) when (se.SocketErrorCode == SocketError.ConnectionReset)
                 {
@@ -229,6 +253,9 @@ namespace BattleArena
                     Downed    = f[5] == "1",
                     RevivePct = Int(f[6]),
                     Score     = Int(f[7]),
+                    Item      = f.Length > 8  ? Int(f[8])  : -1,
+                    Shield    = f.Length > 9  ? Int(f[9])  : 0,
+                    MultiSec  = f.Length > 10 ? Int(f[10]) : 0,
                 });
             }
             return true;
@@ -283,6 +310,22 @@ namespace BattleArena
                 if (f.Length < 4) continue;
                 if (!int.TryParse(f[0], out int id)) continue;
                 bullets.Add(new RemoteBullet { Id = id, X = Int(f[1]), Y = Int(f[2]), OwnerId = Int(f[3]) });
+            }
+            return true;
+        }
+
+        public bool TryGetLatestItems(out List<RemoteItem> items)
+        {
+            items = null;
+            string latest = Latest(_itemQueue);
+            if (latest == null) return false;
+
+            items = new List<RemoteItem>();
+            foreach (string[] f in Rows(latest))
+            {
+                if (f.Length < 4) continue;
+                if (!int.TryParse(f[0], out int id)) continue;
+                items.Add(new RemoteItem { Id = id, X = Int(f[1]), Y = Int(f[2]), Kind = Int(f[3]) });
             }
             return true;
         }
