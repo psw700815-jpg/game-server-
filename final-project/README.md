@@ -3,7 +3,7 @@
 **게임 서버 프로그래밍 기말 프로젝트 (TICKET-100)** · 22220311 박성원
 
 - GitHub : https://github.com/psw700815-jpg/game-server-  (이 폴더 : `final-project/`)
-- 게임 설계 (7주차) : 저장소 맨 위 [`README.md`](../README.md) — 2~4인 협동 탑다운 슈터 · 웨이브 생존 · 코어 방어
+- 게임 설계 (7주차) : 저장소 맨 위 README — https://github.com/psw700815-jpg/game-server-/blob/main/README.md — 2~4인 협동 탑다운 슈터 · 웨이브 생존 · 코어 방어
 - AI 사용 기록 : [`prompts.md`](prompts.md)
 
 10주차까지 만든 배틀아레나를 **처음부터 새로 짜지 않고** 내 게임으로 바꿨습니다.
